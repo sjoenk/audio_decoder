@@ -49,16 +49,21 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         private const val WAV_WRITE_BUFFER_SIZE = 256 * 1024
 
         /**
-         * Runs every decode job. Threads are reused between calls and run at
-         * background priority, so a conversion yields the CPU to the UI and
-         * audio threads instead of making the app stutter on slow phones.
+         * Runs every decode job. Threads are reused between calls and run
+         * just below normal priority, so a conversion yields the CPU to the UI
+         * and audio threads instead of making the app stutter on slow phones.
          * Unbounded on purpose: the app decides how many jobs run at once, and
          * a quick getAudioInfo must not wait behind a long conversion.
          */
         private val worker: ExecutorService = Executors.newCachedThreadPool { task ->
             Thread({
                 try {
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    // Nice 9: below the UI thread, but one step above
+                    // THREAD_PRIORITY_BACKGROUND, which moves the thread into
+                    // the background cgroup (often little cores only).
+                    Process.setThreadPriority(
+                        Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE
+                    )
                 } catch (_: RuntimeException) {
                     // Not available in JVM unit tests; keep the default priority.
                 }
@@ -380,9 +385,9 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         val bitsPerSample = targetBitDepth ?: 16
 
         withPcmSource(inputPath) { source ->
-            // The first chunk settles the decoder's real output format, which
-            // can differ from the container's (e.g. HE-AAC doubles the rate).
-            val first = source.next()
+            // The decoder's real output format can differ from the
+            // container's (e.g. HE-AAC doubles the rate).
+            source.prime()
             val converter = PcmConverter(
                 sourceSampleRate = source.sampleRate,
                 sourceChannels = source.channelCount,
@@ -391,7 +396,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                 outputBitsPerSample = bitsPerSample,
             )
             writeWav(outputPath, converter.outputSampleRate, converter.outputChannels, bitsPerSample) { write ->
-                var chunk = first
+                var chunk = source.next()
                 while (chunk != null) {
                     val converted = converter.process(chunk)
                     write(converted.bytes, converted.size)
@@ -441,6 +446,11 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         var channelCount: Int = track.channelCount
             private set
         private var floatOutput = false
+        /** Set once a chunk was handed out; the format may not change after. */
+        private var formatFixed = false
+        /** A chunk decoded by [prime] and not yet returned by [next]. */
+        private var primed: ByteArray? = null
+        private var isPrimed = false
 
         private val decoder = MediaCodec.createDecoderByType(track.mime)
         private val bufferInfo = MediaCodec.BufferInfo()
@@ -464,7 +474,29 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             }
         }
 
+        /**
+         * Decodes the first chunk ahead, so [sampleRate] and [channelCount]
+         * hold the decoder's real output format before a caller reads them.
+         * [next] returns that chunk first.
+         */
+        fun prime() {
+            if (isPrimed) return
+            primed = decodeNext()
+            isPrimed = true
+        }
+
         override fun next(): ByteArray? {
+            if (isPrimed) {
+                isPrimed = false
+                val chunk = primed
+                primed = null
+                if (chunk != null) return chunk
+                if (outputDone) return null
+            }
+            return decodeNext()
+        }
+
+        private fun decodeNext(): ByteArray? {
             while (!outputDone) {
                 // Keep every free input buffer filled, and only wait for output
                 // when no input could be queued: waiting for one output buffer
@@ -490,7 +522,10 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     chunk = if (floatOutput) floatToPcm16(buf) else ByteArray(bufferInfo.size).also { buf.get(it) }
                 }
                 decoder.releaseOutputBuffer(idx, false)
-                if (chunk != null) return chunk
+                if (chunk != null) {
+                    formatFixed = true
+                    return chunk
+                }
             }
             return null
         }
@@ -518,12 +553,26 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         }
 
         private fun applyOutputFormat(format: MediaFormat) {
-            if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            val newRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else {
+                sampleRate
             }
-            if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val newChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else {
+                channelCount
             }
+            // Callers set up their output from the format of the first chunk;
+            // a change after it would silently corrupt the rest of the file.
+            if (formatFixed && (newRate != sampleRate || newChannels != channelCount)) {
+                throw Exception(
+                    "Decoder output format changed mid-stream " +
+                        "($sampleRate Hz/$channelCount ch -> $newRate Hz/$newChannels ch)"
+                )
+            }
+            sampleRate = newRate
+            channelCount = newChannels
             val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                 format.getInteger(MediaFormat.KEY_PCM_ENCODING)
             } else {
@@ -647,6 +696,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         // AAC encoder as soon as it comes out of the decoder, so peak memory
         // stays independent of the audio duration.
         withPcmSource(inputPath) { source ->
+            source.prime()
             encodePcmToM4a(source, outputPath, source.sampleRate, source.channelCount)
         }
     }
@@ -729,6 +779,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         // trim that spans hours of audio therefore costs no more memory than a
         // trim of a few seconds.
         withPcmSource(inputPath, timeRangeUs) { source ->
+            source.prime()
             if (outputExt == "m4a") {
                 encodePcmToM4a(source, outputPath, source.sampleRate, source.channelCount)
             } else {
@@ -988,7 +1039,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         var muxerStarted = false
 
         val encBufferInfo = MediaCodec.BufferInfo()
-        var currentChunk: ByteArray? = source.next()
+        var currentChunk: ByteArray? = null
         var chunkOffset = 0
         var encInputDone = false
         var encOutputDone = false
@@ -996,6 +1047,9 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         val bytesPerFrame = 2 * channelCount
 
         try {
+            // Inside the try, so a decode error still releases the encoder and
+            // muxer and removes the partial file.
+            currentChunk = source.next()
             while (!encOutputDone) {
                 if (!encInputDone) {
                     val idx = encoder.dequeueInputBuffer(CODEC_TIMEOUT_US)
