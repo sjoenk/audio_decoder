@@ -3,8 +3,10 @@ package nl.silversoft.audio_decoder
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.AudioFormat
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -13,15 +15,17 @@ import io.flutter.plugin.common.MethodChannel.Result
 import android.media.MediaCodecInfo
 import android.media.MediaMuxer
 import android.content.Context
+import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.concurrent.thread
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.sqrt
 import kotlin.math.max
-import kotlin.math.floor
 import kotlin.math.min
 
 class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
@@ -40,6 +44,33 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
         /// Timeout for MediaCodec buffer dequeue calls.
         private const val CODEC_TIMEOUT_US = 10_000L
+
+        /// Buffer for WAV output writes (decoders deliver chunks of a few KB).
+        private const val WAV_WRITE_BUFFER_SIZE = 256 * 1024
+
+        /**
+         * Runs every decode job. Threads are reused between calls and run at
+         * background priority, so a conversion yields the CPU to the UI and
+         * audio threads instead of making the app stutter on slow phones.
+         * Unbounded on purpose: the app decides how many jobs run at once, and
+         * a quick getAudioInfo must not wait behind a long conversion.
+         */
+        private val worker: ExecutorService = Executors.newCachedThreadPool { task ->
+            Thread({
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                } catch (_: RuntimeException) {
+                    // Not available in JVM unit tests; keep the default priority.
+                }
+                task.run()
+            }, "audio_decoder").apply { isDaemon = true }
+        }
+    }
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    private fun runInBackground(job: () -> Unit) {
+        worker.execute(job)
     }
 
     private lateinit var channel: MethodChannel
@@ -63,14 +94,14 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                 val targetSampleRate = call.argument<Int>("sampleRate")
                 val targetChannels = call.argument<Int>("channels")
                 val targetBitDepth = call.argument<Int>("bitDepth")
-                thread {
+                runInBackground {
                     try {
                         performConversion(inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth)
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.success(outputPath)
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("CONVERSION_ERROR", e.message, null)
                         }
                     }
@@ -83,14 +114,14 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputPath and outputPath are required", null)
                     return
                 }
-                thread {
+                runInBackground {
                     try {
                         performM4aConversion(inputPath, outputPath)
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.success(outputPath)
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("CONVERSION_ERROR", e.message, null)
                         }
                     }
@@ -102,14 +133,14 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "path is required", null)
                     return
                 }
-                thread {
+                runInBackground {
                     try {
                         val info = performGetAudioInfo(path)
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.success(info)
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("INFO_ERROR", e.message, null)
                         }
                     }
@@ -124,14 +155,14 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputPath, outputPath, startMs and endMs are required", null)
                     return
                 }
-                thread {
+                runInBackground {
                     try {
                         performTrimAudio(inputPath, outputPath, startMs.toLong(), endMs.toLong())
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.success(outputPath)
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("TRIM_ERROR", e.message, null)
                         }
                     }
@@ -145,14 +176,14 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "path and numberOfSamples are required", null)
                     return
                 }
-                thread {
+                runInBackground {
                     try {
                         val waveform = performGetWaveform(path, numberOfSamples, normalization)
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.success(waveform)
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("WAVEFORM_ERROR", e.message, null)
                         }
                     }
@@ -169,7 +200,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                 val targetChannels = call.argument<Int>("channels")
                 val targetBitDepth = call.argument<Int>("bitDepth")
                 val includeHeader = call.argument<Boolean>("includeHeader") ?: true
-                thread {
+                runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         val tempOutput = File(context.cacheDir, "audio_decoder_out_${System.nanoTime()}.wav")
@@ -180,13 +211,13 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                             if (!includeHeader && outputBytes.size >= WAV_HEADER_SIZE) {
                                 outputBytes = outputBytes.copyOfRange(WAV_HEADER_SIZE, outputBytes.size)
                             }
-                            Handler(Looper.getMainLooper()).post { result.success(outputBytes) }
+                            mainHandler.post { result.success(outputBytes) }
                         } finally {
                             tempInput.delete()
                             tempOutput.delete()
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("CONVERSION_ERROR", e.message, null)
                         }
                     }
@@ -199,20 +230,20 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputData and formatHint are required", null)
                     return
                 }
-                thread {
+                runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         val tempOutput = File(context.cacheDir, "audio_decoder_out_${System.nanoTime()}.m4a")
                         try {
                             performM4aConversion(tempInput.absolutePath, tempOutput.absolutePath)
                             val outputBytes = tempOutput.readBytes()
-                            Handler(Looper.getMainLooper()).post { result.success(outputBytes) }
+                            mainHandler.post { result.success(outputBytes) }
                         } finally {
                             tempInput.delete()
                             tempOutput.delete()
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("CONVERSION_ERROR", e.message, null)
                         }
                     }
@@ -225,17 +256,17 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputData and formatHint are required", null)
                     return
                 }
-                thread {
+                runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         try {
                             val info = performGetAudioInfo(tempInput.absolutePath)
-                            Handler(Looper.getMainLooper()).post { result.success(info) }
+                            mainHandler.post { result.success(info) }
                         } finally {
                             tempInput.delete()
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("INFO_ERROR", e.message, null)
                         }
                     }
@@ -251,20 +282,20 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputData, formatHint, startMs and endMs are required", null)
                     return
                 }
-                thread {
+                runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         val tempOutput = File(context.cacheDir, "audio_decoder_out_${System.nanoTime()}.$outputFormat")
                         try {
                             performTrimAudio(tempInput.absolutePath, tempOutput.absolutePath, startMs.toLong(), endMs.toLong())
                             val outputBytes = tempOutput.readBytes()
-                            Handler(Looper.getMainLooper()).post { result.success(outputBytes) }
+                            mainHandler.post { result.success(outputBytes) }
                         } finally {
                             tempInput.delete()
                             tempOutput.delete()
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("TRIM_ERROR", e.message, null)
                         }
                     }
@@ -279,17 +310,17 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputData, formatHint and numberOfSamples are required", null)
                     return
                 }
-                thread {
+                runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         try {
                             val waveform = performGetWaveform(tempInput.absolutePath, numberOfSamples, normalization)
-                            Handler(Looper.getMainLooper()).post { result.success(waveform) }
+                            mainHandler.post { result.success(waveform) }
                         } finally {
                             tempInput.delete()
                         }
                     } catch (e: Exception) {
-                        Handler(Looper.getMainLooper()).post {
+                        mainHandler.post {
                             result.error("WAVEFORM_ERROR", e.message, null)
                         }
                     }
@@ -343,238 +374,33 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     }
 
     private fun performConversion(inputPath: String, outputPath: String, targetSampleRate: Int? = null, targetChannels: Int? = null, targetBitDepth: Int? = null) {
-        val track = extractAudioTrack(inputPath)
-        try {
-            val bitsPerSample = targetBitDepth ?: 16
-
-            val needsResampling = targetSampleRate != null && targetSampleRate != track.sampleRate
-            if (targetSampleRate != null && targetSampleRate > MAX_SAMPLE_RATE) {
-                throw IllegalArgumentException("targetSampleRate $targetSampleRate exceeds maximum ($MAX_SAMPLE_RATE)")
-            }
-            val codec = MediaCodec.createDecoderByType(track.mime)
-            try {
-                codec.configure(track.format, null, null, 0)
-                codec.start()
-
-                val channelCount = targetChannels ?: track.channelCount
-                val sampleRate = if (needsResampling) targetSampleRate!! else track.sampleRate
-                val needsChannelConversion = targetChannels != null && targetChannels != track.channelCount
-                val needsBitDepthConversion = bitsPerSample != 16
-                val resamplerState = if (needsResampling) ResamplerState(
-                    step = track.sampleRate.toDouble() / targetSampleRate!!.toDouble(),
-                    channels = channelCount
-                ) else null
-
-                val bufferInfo = MediaCodec.BufferInfo()
-                var inputDone = false
-                var outputDone = false
-                val timeoutUs = 10_000L
-                val outputFile = File(outputPath)
-                outputFile.delete()
-
-                RandomAccessFile(outputFile, "rw").use { raf ->
-                    // Write placeholder WAV header (will be updated after decoding)
-                    raf.write(buildWavHeader(0, sampleRate, channelCount, bitsPerSample))
-
-                    var totalPcmBytes = 0L
-
-                    while (!outputDone) {
-                        if (!inputDone) {
-                            val inputBufferIndex = codec.dequeueInputBuffer(timeoutUs)
-                            if (inputBufferIndex >= 0) {
-                                val inputBuffer = codec.getInputBuffer(inputBufferIndex)!!
-                                val sampleSize = track.extractor.readSampleData(inputBuffer, 0)
-                                if (sampleSize < 0) {
-                                    codec.queueInputBuffer(
-                                        inputBufferIndex, 0, 0, 0,
-                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                    )
-                                    inputDone = true
-                                } else {
-                                    val presentationTimeUs = track.extractor.sampleTime
-                                    codec.queueInputBuffer(
-                                        inputBufferIndex, 0, sampleSize,
-                                        presentationTimeUs, 0
-                                    )
-                                    track.extractor.advance()
-                                }
-                            }
-                        }
-
-                        val outputBufferIndex = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
-                        if (outputBufferIndex >= 0) {
-                            val isLastChunk = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                            if (isLastChunk) {
-                                outputDone = true
-                            }
-                            if (bufferInfo.size > 0) {
-                                val outputBuffer = codec.getOutputBuffer(outputBufferIndex)!!
-                                outputBuffer.position(bufferInfo.offset)
-                                outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                                val rawChunk = ByteArray(bufferInfo.size)
-                                outputBuffer.get(rawChunk)
-
-                                val chunk = rawChunk
-                                    .let { if (needsChannelConversion) convertChannels(it, track.channelCount, targetChannels!!) else it }
-                                    .let { if (resamplerState != null) resampleChunk(resamplerState, it, isLastChunk) else it }
-                                    .let { if (needsBitDepthConversion) convertBitDepth(it, 16, bitsPerSample) else it }
-
-                                raf.write(chunk)
-                                totalPcmBytes += chunk.size
-                                if (totalPcmBytes > MAX_WAV_DATA_SIZE) {
-                                    throw Exception("WAV output exceeds maximum size (~4 GB). Consider splitting the audio into shorter segments.")
-                                }
-                            } else if (isLastChunk && resamplerState != null) {
-                                // Flush remaining fractional samples from the resampler
-                                val flush = resampleChunk(resamplerState, ByteArray(0), true)
-                                if (flush.isNotEmpty()) {
-                                    val chunk = if (needsBitDepthConversion) convertBitDepth(flush, 16, bitsPerSample) else flush
-                                    raf.write(chunk)
-                                    totalPcmBytes += chunk.size
-                                    if (totalPcmBytes > MAX_WAV_DATA_SIZE) {
-                                        throw Exception("WAV output exceeds maximum size (~4 GB). Consider splitting the audio into shorter segments.")
-                                    }
-                                }
-                            }
-                            codec.releaseOutputBuffer(outputBufferIndex, false)
-                        }
-                    }
-
-                    // Seek back and write the final WAV header with the actual data size.
-                    // The toInt() cast is safe: totalPcmBytes is validated against
-                    // MAX_WAV_DATA_SIZE, so the bit pattern is a valid uint32 value
-                    // that ByteBuffer.putInt writes correctly in little-endian.
-                    raf.seek(0)
-                    raf.write(buildWavHeader(totalPcmBytes.toInt(), sampleRate, channelCount, bitsPerSample))
-                }
-            } catch (e: Exception) {
-                File(outputPath).delete()
-                throw e
-            } finally {
-                try { codec.stop() } catch (_: IllegalStateException) {}
-                codec.release()
-            }
-        } finally {
-            track.extractor.release()
+        if (targetSampleRate != null && targetSampleRate > MAX_SAMPLE_RATE) {
+            throw IllegalArgumentException("targetSampleRate $targetSampleRate exceeds maximum ($MAX_SAMPLE_RATE)")
         }
-    }
+        val bitsPerSample = targetBitDepth ?: 16
 
-    private class ResamplerState(
-        val step: Double,
-        val channels: Int
-    ) {
-        var srcPos: Double = 0.0
-        var lastFrame: ShortArray? = null
-    }
-
-    private fun resampleChunk(state: ResamplerState, chunk: ByteArray, isLastChunk: Boolean): ByteArray {
-        val bytesPerFrame = state.channels * 2
-        val chunkFrames = chunk.size / bytesPerFrame
-        if (chunkFrames == 0 && state.lastFrame == null) return ByteArray(0)
-
-        val srcBuf = if (chunkFrames > 0) ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN) else null
-        val maxFrames = ((chunkFrames + 1).toDouble() / state.step).toInt() + 2
-        val output = ByteArray(maxFrames * bytesPerFrame)
-        val outBuf = ByteBuffer.wrap(output).order(ByteOrder.LITTLE_ENDIAN)
-        var outFrames = 0
-
-        while (true) {
-            val idx0 = floor(state.srcPos).toInt()
-            val idx1 = idx0 + 1
-
-            if (idx0 >= chunkFrames) break
-            if (idx1 >= chunkFrames && !isLastChunk) break
-
-            val frac = state.srcPos - idx0
-            for (ch in 0 until state.channels) {
-                val s0 = if (idx0 < 0) {
-                    state.lastFrame?.get(ch)?.toInt() ?: 0
-                } else {
-                    srcBuf!!.getShort(idx0 * bytesPerFrame + ch * 2).toInt()
+        withPcmSource(inputPath) { source ->
+            // The first chunk settles the decoder's real output format, which
+            // can differ from the container's (e.g. HE-AAC doubles the rate).
+            val first = source.next()
+            val converter = PcmConverter(
+                sourceSampleRate = source.sampleRate,
+                sourceChannels = source.channelCount,
+                outputSampleRate = targetSampleRate ?: source.sampleRate,
+                outputChannels = targetChannels ?: source.channelCount,
+                outputBitsPerSample = bitsPerSample,
+            )
+            writeWav(outputPath, converter.outputSampleRate, converter.outputChannels, bitsPerSample) { write ->
+                var chunk = first
+                while (chunk != null) {
+                    val converted = converter.process(chunk)
+                    write(converted.bytes, converted.size)
+                    chunk = source.next()
                 }
-                val s1 = if (idx1 >= chunkFrames) {
-                    s0
-                } else {
-                    srcBuf!!.getShort(idx1 * bytesPerFrame + ch * 2).toInt()
-                }
-                val interpolated = (s0 + (s1 - s0) * frac).toInt().coerceIn(-32768, 32767).toShort()
-                outBuf.putShort(interpolated)
-            }
-            outFrames++
-
-            state.srcPos += state.step
-        }
-
-        if (chunkFrames > 0) {
-            // Save last frame for interpolation across chunk boundaries
-            val lf = ShortArray(state.channels)
-            for (ch in 0 until state.channels) {
-                lf[ch] = srcBuf!!.getShort((chunkFrames - 1) * bytesPerFrame + ch * 2)
-            }
-            state.lastFrame = lf
-
-            // Adjust position relative to next chunk
-            state.srcPos -= chunkFrames
-        }
-
-        val totalBytes = outFrames * bytesPerFrame
-        return if (totalBytes == output.size) output else output.copyOf(totalBytes)
-    }
-
-    private fun convertChannels(pcmData: ByteArray, srcChannels: Int, dstChannels: Int): ByteArray {
-        val srcBytesPerFrame = srcChannels * 2 // 16-bit
-        val dstBytesPerFrame = dstChannels * 2
-        val numFrames = pcmData.size / srcBytesPerFrame
-        val output = ByteArray(numFrames * dstBytesPerFrame)
-        val srcBuf = ByteBuffer.wrap(pcmData).order(ByteOrder.LITTLE_ENDIAN)
-        val dstBuf = ByteBuffer.wrap(output).order(ByteOrder.LITTLE_ENDIAN)
-
-        for (i in 0 until numFrames) {
-            val samples = ShortArray(srcChannels)
-            for (ch in 0 until srcChannels) {
-                samples[ch] = srcBuf.getShort(i * srcBytesPerFrame + ch * 2)
-            }
-            if (dstChannels < srcChannels) {
-                // Mix down to fewer channels
-                var sum = 0L
-                for (s in samples) sum += s.toLong()
-                val mixed = (sum / srcChannels).toInt().coerceIn(-32768, 32767).toShort()
-                for (ch in 0 until dstChannels) {
-                    dstBuf.putShort(i * dstBytesPerFrame + ch * 2, mixed)
-                }
-            } else {
-                // Upmix: duplicate existing channels
-                for (ch in 0 until dstChannels) {
-                    dstBuf.putShort(i * dstBytesPerFrame + ch * 2, samples[if (ch < srcChannels) ch else 0])
-                }
+                val rest = converter.finish()
+                write(rest.bytes, rest.size)
             }
         }
-        return output
-    }
-
-    private fun convertBitDepth(pcmData: ByteArray, srcBits: Int, dstBits: Int): ByteArray {
-        val srcBytesPerSample = srcBits / 8
-        val dstBytesPerSample = dstBits / 8
-        val numSamples = pcmData.size / srcBytesPerSample
-        val output = ByteArray(numSamples * dstBytesPerSample)
-        val srcBuf = ByteBuffer.wrap(pcmData).order(ByteOrder.LITTLE_ENDIAN)
-        val dstBuf = ByteBuffer.wrap(output).order(ByteOrder.LITTLE_ENDIAN)
-
-        for (i in 0 until numSamples) {
-            val sample16 = srcBuf.getShort(i * srcBytesPerSample).toInt()
-            when (dstBits) {
-                8 -> output[i] = ((sample16 / 256) + 128).coerceIn(0, 255).toByte()
-                16 -> dstBuf.putShort(i * 2, sample16.toShort())
-                24 -> {
-                    val s24 = sample16 shl 8
-                    output[i * 3] = (s24 and 0xFF).toByte()
-                    output[i * 3 + 1] = ((s24 shr 8) and 0xFF).toByte()
-                    output[i * 3 + 2] = ((s24 shr 16) and 0xFF).toByte()
-                }
-                32 -> dstBuf.putInt(i * 4, sample16 shl 16)
-            }
-        }
-        return output
     }
 
     // endregion
@@ -601,13 +427,20 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
      * collecting every chunk up front. When [timeRangeUs] is set, only samples
      * whose presentation time falls inside the range are emitted and input
      * feeding stops as soon as the extractor passes the end of the range.
+     *
+     * [sampleRate] and [channelCount] start as the container's values and follow
+     * the decoder's output format once it reports one (before the first chunk).
+     * Chunks are always 16-bit PCM; a decoder that outputs float is converted.
      */
     private class PcmDecoder(
         private val track: AudioTrackInfo,
         private val timeRangeUs: LongRange? = null,
     ) : PcmSource, Closeable {
-        val sampleRate: Int get() = track.sampleRate
-        val channelCount: Int get() = track.channelCount
+        var sampleRate: Int = track.sampleRate
+            private set
+        var channelCount: Int = track.channelCount
+            private set
+        private var floatOutput = false
 
         private val decoder = MediaCodec.createDecoderByType(track.mime)
         private val bufferInfo = MediaCodec.BufferInfo()
@@ -633,42 +466,86 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
         override fun next(): ByteArray? {
             while (!outputDone) {
-                if (!inputDone) {
-                    val idx = decoder.dequeueInputBuffer(CODEC_TIMEOUT_US)
-                    if (idx >= 0) {
-                        val buf = decoder.getInputBuffer(idx)!!
-                        val size = track.extractor.readSampleData(buf, 0)
-                        val sampleTime = track.extractor.sampleTime
-                        val pastRange = timeRangeUs != null && sampleTime > timeRangeUs.last
-                        if (size < 0 || pastRange) {
-                            decoder.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            decoder.queueInputBuffer(idx, 0, size, sampleTime, 0)
-                            track.extractor.advance()
-                        }
-                    }
+                // Keep every free input buffer filled, and only wait for output
+                // when no input could be queued: waiting for one output buffer
+                // after each single input left the codec idle for most of the
+                // timeout on slow phones.
+                val fedInput = feedInput()
+                val idx = decoder.dequeueOutputBuffer(bufferInfo, if (fedInput) 0L else CODEC_TIMEOUT_US)
+                if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    applyOutputFormat(decoder.outputFormat)
+                    continue
                 }
+                if (idx < 0) continue
 
-                val idx = decoder.dequeueOutputBuffer(bufferInfo, CODEC_TIMEOUT_US)
-                if (idx >= 0) {
-                    if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                        outputDone = true
-                    }
-                    val inRange = timeRangeUs == null || bufferInfo.presentationTimeUs in timeRangeUs
-                    var chunk: ByteArray? = null
-                    if (bufferInfo.size > 0 && inRange) {
-                        val buf = decoder.getOutputBuffer(idx)!!
-                        buf.position(bufferInfo.offset)
-                        buf.limit(bufferInfo.offset + bufferInfo.size)
-                        chunk = ByteArray(bufferInfo.size)
-                        buf.get(chunk)
-                    }
-                    decoder.releaseOutputBuffer(idx, false)
-                    if (chunk != null) return chunk
+                if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                    outputDone = true
                 }
+                val inRange = timeRangeUs == null || bufferInfo.presentationTimeUs in timeRangeUs
+                var chunk: ByteArray? = null
+                if (bufferInfo.size > 0 && inRange) {
+                    val buf = decoder.getOutputBuffer(idx)!!
+                    buf.position(bufferInfo.offset)
+                    buf.limit(bufferInfo.offset + bufferInfo.size)
+                    chunk = if (floatOutput) floatToPcm16(buf) else ByteArray(bufferInfo.size).also { buf.get(it) }
+                }
+                decoder.releaseOutputBuffer(idx, false)
+                if (chunk != null) return chunk
             }
             return null
+        }
+
+        /** Queues input into every free buffer; true when at least one was queued. */
+        private fun feedInput(): Boolean {
+            var fed = false
+            while (!inputDone) {
+                val idx = decoder.dequeueInputBuffer(0L)
+                if (idx < 0) break
+                val buf = decoder.getInputBuffer(idx)!!
+                val size = track.extractor.readSampleData(buf, 0)
+                val sampleTime = track.extractor.sampleTime
+                val pastRange = timeRangeUs != null && sampleTime > timeRangeUs.last
+                if (size < 0 || pastRange) {
+                    decoder.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    inputDone = true
+                } else {
+                    decoder.queueInputBuffer(idx, 0, size, sampleTime, 0)
+                    track.extractor.advance()
+                }
+                fed = true
+            }
+            return fed
+        }
+
+        private fun applyOutputFormat(format: MediaFormat) {
+            if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            }
+            if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            }
+            val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            }
+            floatOutput = when (encoding) {
+                AudioFormat.ENCODING_PCM_16BIT -> false
+                AudioFormat.ENCODING_PCM_FLOAT -> true
+                else -> throw Exception("Unsupported decoder output encoding $encoding")
+            }
+        }
+
+        private fun floatToPcm16(buf: ByteBuffer): ByteArray {
+            val floats = buf.order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val out = ByteArray(floats.remaining() * 2)
+            var i = 0
+            while (floats.hasRemaining()) {
+                val sample = (floats.get() * 32767f).toInt().coerceIn(-32768, 32767)
+                out[i++] = sample.toByte()
+                out[i++] = (sample shr 8).toByte()
+            }
+            return out
         }
 
         override fun close() {
@@ -700,8 +577,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     }
 
     /**
-     * Streams every chunk of [source] into a RIFF/WAV file at [outputPath],
-     * patching the header with the final data size once the stream ends.
+     * Streams every chunk of [source] into a RIFF/WAV file at [outputPath].
      */
     private fun streamPcmToWav(
         source: PcmSource,
@@ -710,27 +586,50 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         channelCount: Int,
         bitsPerSample: Int,
     ) {
+        writeWav(outputPath, sampleRate, channelCount, bitsPerSample) { write ->
+            while (true) {
+                val chunk = source.next() ?: break
+                write(chunk, chunk.size)
+            }
+        }
+    }
+
+    /**
+     * Writes a RIFF/WAV file at [outputPath] with the PCM that [body] passes
+     * to its write function, then patches the header with the final data size.
+     *
+     * Writes go through a large buffer: decoders deliver chunks of a few
+     * kilobytes, and one unbuffered write per chunk made the flash storage of
+     * low-end phones a bottleneck. The file is removed when anything fails.
+     */
+    private fun writeWav(
+        outputPath: String,
+        sampleRate: Int,
+        channelCount: Int,
+        bitsPerSample: Int,
+        body: (write: (ByteArray, Int) -> Unit) -> Unit,
+    ) {
         val outputFile = File(outputPath)
         outputFile.delete()
         try {
-            RandomAccessFile(outputFile, "rw").use { raf ->
+            var totalPcmBytes = 0L
+            BufferedOutputStream(FileOutputStream(outputFile), WAV_WRITE_BUFFER_SIZE).use { out ->
                 // Placeholder header; rewritten below with the actual data size.
-                raf.write(buildWavHeader(0, sampleRate, channelCount, bitsPerSample))
-
-                var totalPcmBytes = 0L
-                while (true) {
-                    val chunk = source.next() ?: break
-                    raf.write(chunk)
-                    totalPcmBytes += chunk.size
-                    if (totalPcmBytes > MAX_WAV_DATA_SIZE) {
-                        throw Exception("WAV output exceeds maximum size (~4 GB). Consider splitting the audio into shorter segments.")
+                out.write(buildWavHeader(0, sampleRate, channelCount, bitsPerSample))
+                body { bytes, length ->
+                    if (length > 0) {
+                        out.write(bytes, 0, length)
+                        totalPcmBytes += length
+                        if (totalPcmBytes > MAX_WAV_DATA_SIZE) {
+                            throw Exception("WAV output exceeds maximum size (~4 GB). Consider splitting the audio into shorter segments.")
+                        }
                     }
                 }
-
-                // The toInt() cast is safe: totalPcmBytes is validated against
-                // MAX_WAV_DATA_SIZE, so the bit pattern is a valid uint32 value
-                // that ByteBuffer.putInt writes correctly in little-endian.
-                raf.seek(0)
+            }
+            // The toInt() cast is safe: totalPcmBytes is validated against
+            // MAX_WAV_DATA_SIZE, so the bit pattern is a valid uint32 value
+            // that ByteBuffer.putInt writes correctly in little-endian.
+            RandomAccessFile(outputFile, "rw").use { raf ->
                 raf.write(buildWavHeader(totalPcmBytes.toInt(), sampleRate, channelCount, bitsPerSample))
             }
         } catch (e: Exception) {
