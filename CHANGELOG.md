@@ -1,10 +1,10 @@
 ## 0.9.0
 
-* **Faster WAV conversion on Android** — `convertToWav` / `convertToWavBytes` were slow on low-end phones (tens of seconds for a three-minute MP3) and made the app stutter while they ran.
+* **Android decoding and WAV conversion rework** — aimed at slow conversion and stutter on low-end phones (tens of seconds for a three-minute MP3). Not yet shown to be faster on such a phone.
   * The decoder loop keeps every free input buffer filled and only waits for output when it could not queue any input. It used to wait for one output buffer after every single input buffer, leaving the codec idle for most of the timeout. The decoding side of `convertToM4a`, `trimAudio` and `getWaveform` uses the same loop; the AAC encoder loop of the M4A output is unchanged.
   * Channel, sample-rate and bit-depth conversion work on reused primitive arrays instead of per-sample `ByteBuffer` calls and a new array per frame. The output is byte-for-byte the same as before.
   * WAV output is written through a 256 KB buffer instead of one unbuffered file write per decoder chunk.
-  * Decode jobs run on reused threads just below normal priority (nice 9), so the UI and audio threads get the CPU first.
+  * Decode jobs run on reused threads just below normal priority (nice 9), so the UI and audio threads come first.
 * Android: `convertToWav`, `convertToM4a` and `trimAudio` use the sample rate and channel count the decoder actually outputs, which can differ from the container (e.g. HE-AAC, parametric stereo). Decoders that output float PCM are converted to 16-bit.
 * Android: a decoder that outputs PCM other than 16-bit or float, or changes its output format mid-stream, now fails with an error. 0.8.x treated such output as 16-bit and wrote a corrupt file.
 * **Android Gradle Plugin 9 with built-in Kotlin** (#51, #52 by @MjnMixael) — the Kotlin Gradle Plugin is only applied when AGP does not compile Kotlin itself, so apps can turn on `android.builtInKotlin`.
