@@ -15,7 +15,7 @@ A lightweight Flutter plugin for converting, trimming, and analyzing audio files
 - Trim audio files to a specific time range
 - Extract waveform amplitude data for visualization
 - **Bytes API** — work with in-memory audio (`Uint8List`) without file paths
-- Uses native platform APIs — no bundled codecs or heavy dependencies
+- Uses native platform APIs — no FFmpeg or other heavy dependencies (Android bundles a ~60 KB MP3 decoder, see below)
 - Supports Android, iOS, macOS, Windows, Linux, and Web
 - Minimal app size impact (~500KB vs ~15-30MB for FFmpeg)
 
@@ -31,10 +31,19 @@ The example app demonstrates all features with a Material 3 interface and wavefo
 |----------|------------|
 | iOS | AVFoundation (AVAssetReader) |
 | macOS | AVFoundation (AVAssetReader) |
-| Android | MediaExtractor + MediaCodec |
+| Android | MediaExtractor + MediaCodec; MP3 through [dr_mp3](https://github.com/mackron/dr_libs) |
 | Windows | Media Foundation (IMFSourceReader) |
 | Linux | GStreamer |
 | Web | Web Audio API |
+
+### Android: MP3 decoding and resampling in native code
+
+MediaCodec hands over one MP3 frame (about 26 ms of audio) per buffer round trip, which makes MP3 decoding slow on low-end phones. The plugin therefore decodes MP3 in process with dr_mp3 (public domain / MIT-0), built with the NDK, and also resamples and mixes channels in C. On a Moto e32, a 4.5-minute MP3 converts to WAV in about 1.5 s instead of about a minute.
+
+- The output has the same length and alignment as MediaCodec's: encoder delay and padding are removed, from the LAME header when there is one. The samples differ by a few LSB at most, as between any two MP3 decoders (about 76 dB SNR).
+- `trimAudio` on an MP3 cuts at the exact sample.
+- If the native library cannot be loaded or a file cannot be opened, the plugin falls back to MediaCodec.
+- The native library adds about 60 KB per ABI (arm64-v8a). Building the plugin needs the Android NDK, which Flutter's Gradle setup installs on demand (`ndkVersion` 28.2).
 
 ## Getting started
 
@@ -234,7 +243,7 @@ The native decoders may support additional formats. You can always call `convert
 | macOS | 10.15 |
 | Android | API 24 |
 | Windows | 7+ |
-| Linux | GStreamer 1.0+ |
+| Linux | GStreamer 1.0+ with the plugins for your formats (e.g. `gstreamer1.0-plugins-good`, `-bad`, `-ugly`, `-libav`) |
 | Web | Modern browser with Web Audio API |
 
 ### Web limitations

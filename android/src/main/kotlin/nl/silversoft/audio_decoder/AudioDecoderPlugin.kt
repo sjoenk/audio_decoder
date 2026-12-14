@@ -48,6 +48,18 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         /// Buffer for WAV output writes (decoders deliver chunks of a few KB).
         private const val WAV_WRITE_BUFFER_SIZE = 256 * 1024
 
+        /// Frames per chunk from the native MP3 decoder (~186 ms at 44.1 kHz).
+        private const val NATIVE_CHUNK_FRAMES = 8192
+
+        /// Decode MP3 in process; switched off only by tests and benchmarks
+        /// (method channel call "setNativeMp3Enabled") to compare with MediaCodec.
+        @Volatile private var nativeMp3Enabled = true
+
+        /// Whether conversions resample and mix in C (pcm_converter.c) instead
+        /// of in Kotlin. Both give the same bytes; hidden toggle
+        /// "setNativeConverterEnabled" lets the tests prove that.
+        @Volatile private var nativeConverterEnabled = true
+
         /**
          * Runs every decode job. Threads are reused between calls and run
          * just below normal priority, so a conversion yields the CPU to the UI
@@ -89,6 +101,16 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
+            // Not part of the Dart API: lets the integration tests and the
+            // benchmark compare the native MP3 decoder with MediaCodec.
+            "setNativeMp3Enabled" -> {
+                nativeMp3Enabled = call.argument<Boolean>("enabled") ?: true
+                result.success(NativeMp3Decoder.isAvailable)
+            }
+            "setNativeConverterEnabled" -> {
+                nativeConverterEnabled = call.argument<Boolean>("enabled") ?: true
+                result.success(NativeMp3Decoder.isAvailable)
+            }
             "convertToWav" -> {
                 val inputPath = call.argument<String>("inputPath")
                 val outputPath = call.argument<String>("outputPath")
@@ -388,6 +410,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             // The decoder's real output format can differ from the
             // container's (e.g. HE-AAC doubles the rate).
             source.prime()
+            // The Kotlin converter also validates the arguments.
             val converter = PcmConverter(
                 sourceSampleRate = source.sampleRate,
                 sourceChannels = source.channelCount,
@@ -395,15 +418,30 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                 outputChannels = targetChannels ?: source.channelCount,
                 outputBitsPerSample = bitsPerSample,
             )
-            writeWav(outputPath, converter.outputSampleRate, converter.outputChannels, bitsPerSample) { write ->
-                var chunk = source.next()
-                while (chunk != null) {
-                    val converted = converter.process(chunk)
-                    write(converted.bytes, converted.size)
-                    chunk = source.next()
+            val native = if (nativeConverterEnabled) {
+                NativePcmConverter.create(
+                    source.sampleRate,
+                    source.channelCount,
+                    converter.outputSampleRate,
+                    converter.outputChannels,
+                    bitsPerSample,
+                )
+            } else {
+                null
+            }
+            try {
+                writeWav(outputPath, converter.outputSampleRate, converter.outputChannels, bitsPerSample) { write ->
+                    var chunk = source.next()
+                    while (chunk != null) {
+                        val converted = native?.process(chunk, chunk.size) ?: converter.process(chunk)
+                        write(converted.bytes, converted.size)
+                        chunk = source.next()
+                    }
+                    val rest = native?.finish() ?: converter.finish()
+                    write(rest.bytes, rest.size)
                 }
-                val rest = converter.finish()
-                write(rest.bytes, rest.size)
+            } finally {
+                native?.close()
             }
         }
     }
@@ -425,6 +463,63 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     }
 
     /**
+     * A [PcmSource] that decodes a file, with the PCM format it produces.
+     * Call [prime] before reading [sampleRate] and [channelCount]: some
+     * decoders only know their real output format after the first chunk.
+     */
+    private interface DecodedPcm : PcmSource, Closeable {
+        val sampleRate: Int
+        val channelCount: Int
+        fun prime()
+    }
+
+    /**
+     * Decodes MP3 in this process with [NativeMp3Decoder].
+     *
+     * With [timeRangeUs], only the frames from its start up to (not including)
+     * its end are emitted, cut at the exact sample. MediaCodec can only filter
+     * on whole decoder buffers (one MP3 frame, ~26 ms at 44.1 kHz).
+     */
+    private class NativeMp3Source(
+        private val decoder: NativeMp3Decoder,
+        timeRangeUs: LongRange?,
+    ) : DecodedPcm {
+        override val sampleRate = decoder.sampleRate
+        override val channelCount = decoder.channelCount
+        private val bytesPerFrame = 2 * channelCount
+        private val buffer = ByteArray(NATIVE_CHUNK_FRAMES * bytesPerFrame)
+        /** Frames still to emit; Long.MAX_VALUE without a range. */
+        private var remainingFrames = Long.MAX_VALUE
+
+        init {
+            if (timeRangeUs != null) {
+                val startFrame = usToFrame(timeRangeUs.first)
+                val endFrame = usToFrame(timeRangeUs.last + 1)
+                remainingFrames = (endFrame - startFrame).coerceAtLeast(0)
+                if (startFrame > 0 && !decoder.seekToFrame(startFrame)) remainingFrames = 0
+            }
+        }
+
+        private fun usToFrame(us: Long): Long = us * sampleRate / 1_000_000L
+
+        override fun prime() {}
+
+        override fun next(): ByteArray? {
+            if (remainingFrames <= 0) return null
+            val maxFrames = minOf(NATIVE_CHUNK_FRAMES.toLong(), remainingFrames).toInt()
+            val frames = decoder.read(buffer, maxFrames)
+            if (frames <= 0) {
+                remainingFrames = 0
+                return null
+            }
+            remainingFrames -= frames
+            return buffer.copyOf(frames * bytesPerFrame)
+        }
+
+        override fun close() = decoder.close()
+    }
+
+    /**
      * Decodes an audio track on demand with [MediaCodec].
      *
      * Each [next] call runs the codec loop just far enough to produce one output
@@ -440,10 +535,10 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     private class PcmDecoder(
         private val track: AudioTrackInfo,
         private val timeRangeUs: LongRange? = null,
-    ) : PcmSource, Closeable {
-        var sampleRate: Int = track.sampleRate
+    ) : DecodedPcm {
+        override var sampleRate: Int = track.sampleRate
             private set
-        var channelCount: Int = track.channelCount
+        override var channelCount: Int = track.channelCount
             private set
         /** PCM encoding of the decoder output; chunks are always handed out as 16-bit. */
         private var outputEncoding = PCM_ENCODING_16BIT
@@ -480,7 +575,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
          * hold the decoder's real output format before a caller reads them.
          * [next] returns that chunk first.
          */
-        fun prime() {
+        override fun prime() {
             if (isPrimed) return
             primed = decodeNext()
             isPrimed = true
@@ -598,15 +693,34 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     }
 
     /**
-     * Opens a [PcmDecoder] for [inputPath] and releases both the codec and the
-     * extractor when [block] returns or throws.
+     * Opens a decoder for [inputPath] and releases it when [block] returns or
+     * throws: [NativeMp3Source] for MP3, a MediaCodec [PcmDecoder] otherwise.
      */
     private inline fun <T> withPcmSource(
         inputPath: String,
         timeRangeUs: LongRange? = null,
-        block: (PcmDecoder) -> T,
+        block: (DecodedPcm) -> T,
     ): T {
         val track = extractAudioTrack(inputPath)
+        if (track.mime == MediaFormat.MIMETYPE_AUDIO_MPEG && nativeMp3Enabled) {
+            val native = try {
+                NativeMp3Decoder.open(inputPath)
+            } catch (e: Exception) {
+                track.extractor.release()
+                throw e
+            }
+            if (native != null) {
+                track.extractor.release()
+                val source = try {
+                    NativeMp3Source(native, timeRangeUs)
+                } catch (e: Exception) {
+                    native.close()
+                    throw e
+                }
+                return source.use(block)
+            }
+            // Not a stream dr_mp3 can read: let MediaCodec try.
+        }
         val decoder = try {
             PcmDecoder(track, timeRangeUs)
         } catch (e: Exception) {
@@ -1042,61 +1156,75 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             // muxer and removes the partial file.
             currentChunk = source.next()
             while (!encOutputDone) {
-                if (!encInputDone) {
-                    val idx = encoder.dequeueInputBuffer(CODEC_TIMEOUT_US)
-                    if (idx >= 0) {
-                        val buf = encoder.getInputBuffer(idx)!!
-                        buf.clear()
-                        // Fill whole frames only, so the frame count below stays
-                        // exact even when the buffer size is not a multiple of
-                        // the frame size (e.g. multi-channel audio). Buffers too
-                        // small for a single frame fall back to a plain fill.
-                        val alignedCapacity = (buf.remaining() / bytesPerFrame) * bytesPerFrame
-                        val limit = if (alignedCapacity > 0) alignedCapacity else buf.remaining()
-                        var written = 0
-                        while (written < limit) {
-                            val chunk = currentChunk ?: break
-                            val toCopy = minOf(chunk.size - chunkOffset, limit - written)
-                            buf.put(chunk, chunkOffset, toCopy)
-                            written += toCopy
-                            chunkOffset += toCopy
-                            if (chunkOffset >= chunk.size) {
-                                currentChunk = source.next()
-                                chunkOffset = 0
-                            }
+                // Same pattern as the decoder loop: queue PCM into every free
+                // input buffer and drain every finished output buffer without
+                // waiting, and only block when neither made progress. Waiting
+                // up to 10 ms for an input and then 10 ms for an output buffer
+                // on every turn (one turn per 1024-sample AAC frame) made WAV
+                // to M4A take over two minutes for a 4.5 minute song on a
+                // Moto e32.
+                var progressed = false
+                while (!encInputDone) {
+                    val idx = encoder.dequeueInputBuffer(0L)
+                    if (idx < 0) break
+                    progressed = true
+                    val buf = encoder.getInputBuffer(idx)!!
+                    buf.clear()
+                    // Fill whole frames only, so the frame count below stays
+                    // exact even when the buffer size is not a multiple of
+                    // the frame size (e.g. multi-channel audio). Buffers too
+                    // small for a single frame fall back to a plain fill.
+                    val alignedCapacity = (buf.remaining() / bytesPerFrame) * bytesPerFrame
+                    val limit = if (alignedCapacity > 0) alignedCapacity else buf.remaining()
+                    var written = 0
+                    while (written < limit) {
+                        val chunk = currentChunk ?: break
+                        val toCopy = minOf(chunk.size - chunkOffset, limit - written)
+                        buf.put(chunk, chunkOffset, toCopy)
+                        written += toCopy
+                        chunkOffset += toCopy
+                        if (chunkOffset >= chunk.size) {
+                            currentChunk = source.next()
+                            chunkOffset = 0
                         }
-                        // Derive the timestamp from the running frame count
-                        // instead of accumulating per-buffer deltas, which would
-                        // drift on long recordings.
-                        val presentationTimeUs = framesEncoded * 1_000_000L / sampleRate
-                        if (written == 0) {
-                            encoder.queueInputBuffer(idx, 0, 0, presentationTimeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            encInputDone = true
-                        } else {
-                            encoder.queueInputBuffer(idx, 0, written, presentationTimeUs, 0)
-                            framesEncoded += written / bytesPerFrame
-                        }
+                    }
+                    // Derive the timestamp from the running frame count
+                    // instead of accumulating per-buffer deltas, which would
+                    // drift on long recordings.
+                    val presentationTimeUs = framesEncoded * 1_000_000L / sampleRate
+                    if (written == 0) {
+                        encoder.queueInputBuffer(idx, 0, 0, presentationTimeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        encInputDone = true
+                    } else {
+                        encoder.queueInputBuffer(idx, 0, written, presentationTimeUs, 0)
+                        framesEncoded += written / bytesPerFrame
                     }
                 }
-                val idx = encoder.dequeueOutputBuffer(encBufferInfo, CODEC_TIMEOUT_US)
-                if (idx >= 0) {
-                    if (encBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                        encOutputDone = true
+                var timeoutUs = if (progressed) 0L else CODEC_TIMEOUT_US
+                while (!encOutputDone) {
+                    val idx = encoder.dequeueOutputBuffer(encBufferInfo, timeoutUs)
+                    timeoutUs = 0L
+                    if (idx >= 0) {
+                        if (encBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            encOutputDone = true
+                        }
+                        // Codec-specific data reaches the muxer through the output
+                        // format, so it must not be written as a sample.
+                        val isCodecConfig = encBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                        if (encBufferInfo.size > 0 && muxerStarted && !isCodecConfig) {
+                            val buf = encoder.getOutputBuffer(idx)!!
+                            buf.position(encBufferInfo.offset)
+                            buf.limit(encBufferInfo.offset + encBufferInfo.size)
+                            muxer.writeSampleData(muxerTrackIndex, buf, encBufferInfo)
+                        }
+                        encoder.releaseOutputBuffer(idx, false)
+                    } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        muxerTrackIndex = muxer.addTrack(encoder.outputFormat)
+                        muxer.start()
+                        muxerStarted = true
+                    } else if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        break
                     }
-                    // Codec-specific data reaches the muxer through the output
-                    // format, so it must not be written as a sample.
-                    val isCodecConfig = encBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                    if (encBufferInfo.size > 0 && muxerStarted && !isCodecConfig) {
-                        val buf = encoder.getOutputBuffer(idx)!!
-                        buf.position(encBufferInfo.offset)
-                        buf.limit(encBufferInfo.offset + encBufferInfo.size)
-                        muxer.writeSampleData(muxerTrackIndex, buf, encBufferInfo)
-                    }
-                    encoder.releaseOutputBuffer(idx, false)
-                } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    muxerTrackIndex = muxer.addTrack(encoder.outputFormat)
-                    muxer.start()
-                    muxerStarted = true
                 }
             }
 
