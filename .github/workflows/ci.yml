@@ -51,13 +51,19 @@ jobs:
         run: |
           flutter build apk --debug 2>&1 | tee build.log
           # Flutter warns when the app or a plugin still applies KGP.
-          if grep -E "applies the Kotlin Gradle Plugin|plugins that apply Kotlin Gradle Plugin" build.log; then
+          if grep -E "applies the Kotlin Gradle Plugin|plugins that apply Kotlin Gradle Plugin|Deprecated 'org.jetbrains.kotlin.android'" build.log; then
             echo "::error::The example app or the plugin applies the Kotlin Gradle Plugin"
             exit 1
           fi
       - name: Kotlin unit tests (built-in Kotlin)
         working-directory: example/android
-        run: ./gradlew :audio_decoder:testDebugUnitTest
+        shell: bash
+        run: |
+          ./gradlew :audio_decoder:testDebugUnitTest 2>&1 | tee test.log
+          if grep "Deprecated 'org.jetbrains.kotlin.android'" test.log; then
+            echo "::error::KGP was applied although built-in Kotlin is on"
+            exit 1
+          fi
       - name: Kotlin bytecode targets Java 17 (built-in Kotlin)
         shell: bash
         run: |
