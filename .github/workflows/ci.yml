@@ -70,12 +70,11 @@ jobs:
       - name: Diagnose a crashing Linux run
         if: failure()
         working-directory: example
+        env:
+          GST_DEBUG: "2"
         run: |
-          for groups in "Bytes API" "getWaveform" "convertToM4a" "convertToWav" "trimAudio|getAudioInfo"; do
-            echo "=== $groups + Error handling"
-            xvfb-run -a flutter test integration_test/plugin_integration_test.dart -d linux -r expanded \
-              --name "($groups|Error handling)" 2>&1 | grep -E "did not complete|tests passed|Some tests failed|\+[0-9]+.*Error" || true
-          done
+          timeout 300 xvfb-run -a flutter run -d linux --debug \
+            -t integration_test/plugin_integration_test.dart 2>&1 | tail -120 || true
 
   windows:
     runs-on: windows-latest
