@@ -15,7 +15,7 @@ A lightweight Flutter plugin for converting, trimming, and analyzing audio files
 - Trim audio files to a specific time range
 - Extract waveform amplitude data for visualization
 - **Bytes API** — work with in-memory audio (`Uint8List`) without file paths
-- Uses native platform APIs — no FFmpeg or other heavy dependencies (Android bundles a ~100 KB MP3 decoder, see below)
+- Uses native platform APIs — no FFmpeg or other heavy dependencies (Android bundles a ~60 KB MP3 decoder, see below)
 - Supports Android, iOS, macOS, Windows, Linux, and Web
 - Minimal app size impact (~500KB vs ~15-30MB for FFmpeg)
 
@@ -43,7 +43,7 @@ MediaCodec hands over one MP3 frame (about 26 ms of audio) per buffer round trip
 - The output has the same length and alignment as MediaCodec's: encoder delay and padding are removed, from the LAME header when there is one. The samples differ by a few LSB at most, as between any two MP3 decoders (about 76 dB SNR).
 - `trimAudio` on an MP3 cuts at the exact sample.
 - If the native library cannot be loaded or a file cannot be opened, the plugin falls back to MediaCodec.
-- The native library adds roughly 100 KB per ABI. Building the plugin needs the Android NDK, which Flutter's Gradle setup installs on demand (`ndkVersion` 28.2).
+- The native library adds about 60 KB per ABI (arm64-v8a). Building the plugin needs the Android NDK, which Flutter's Gradle setup installs on demand (`ndkVersion` 28.2).
 
 ## Getting started
 
