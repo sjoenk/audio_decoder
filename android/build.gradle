@@ -2,7 +2,6 @@ group = "nl.silversoft.audio_decoder"
 version = "1.0-SNAPSHOT"
 
 buildscript {
-    ext.kotlin_version = "2.4.20"
     repositories {
         google()
         mavenCentral()
@@ -10,7 +9,6 @@ buildscript {
 
     dependencies {
         classpath("com.android.tools.build:gradle:9.3.1")
-        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version")
     }
 }
 
@@ -23,17 +21,10 @@ allprojects {
 
 apply plugin: "com.android.library"
 
-// AGP 9 compiles Kotlin itself unless the consuming app opts out with
-// android.builtInKotlin=false, and applying KGP on top of it fails the build
-// ("Cannot add extension with name 'kotlin'"). Apply it only when AGP will not.
-def agpMajor = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION.tokenize(".")[0] as int
-def builtInKotlin = providers.gradleProperty("android.builtInKotlin")
-        .map { it.toBoolean() }
-        .orElse(agpMajor >= 9)
-        .get()
-if (agpMajor < 9 || !builtInKotlin) {
-    apply plugin: "kotlin-android"
-}
+// No Kotlin Gradle Plugin (KGP) here. AGP 9 compiles the Kotlin sources itself
+// (built-in Kotlin). When the app turns that off (android.builtInKotlin=false)
+// or uses AGP 8, the Flutter Gradle Plugin (Flutter 3.44 and later) applies the
+// app's KGP to this project instead.
 
 android {
     namespace = "nl.silversoft.audio_decoder"
@@ -67,6 +58,9 @@ android {
 
     dependencies {
         testImplementation("org.jetbrains.kotlin:kotlin-test")
+        // KGP picks the JUnit 5 variant of kotlin-test from useJUnitPlatform();
+        // built-in Kotlin does not, so name it.
+        testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
         testImplementation("org.mockito:mockito-core:5.25.0")
     }
 
@@ -83,9 +77,9 @@ android {
     }
 }
 
-// Under built-in Kotlin, jvmTarget already follows
-// compileOptions.targetCompatibility (17, as set above). Set it on the KGP path
-// too, through the kotlin extension (kotlinOptions is deprecated in KGP 2.x).
+// Built-in Kotlin takes jvmTarget from compileOptions.targetCompatibility (17,
+// as set above). When the Flutter Gradle Plugin applies KGP instead, set it to
+// 17 explicitly, through the kotlin extension (kotlinOptions is deprecated).
 plugins.withId("org.jetbrains.kotlin.android") {
     kotlin {
         compilerOptions {

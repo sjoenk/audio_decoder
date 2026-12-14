@@ -1,3 +1,9 @@
+## 0.9.1
+
+* **Android: built-in Kotlin, no Kotlin Gradle Plugin.** The plugin no longer applies the Kotlin Gradle Plugin (KGP) or puts it on its build classpath, so Flutter no longer warns that it "applies Kotlin Gradle Plugin (KGP)" (future Flutter versions will refuse such plugins). With AGP 9, AGP compiles the plugin's Kotlin itself; on AGP 8, or with `android.builtInKotlin=false`, the Flutter Gradle Plugin applies the app's KGP to it. Kotlin still targets JVM 17, minSdk is still 24, and nothing changes on devices.
+* Requires Flutter 3.44 or later, the first version whose Gradle plugin applies KGP to plugins that do not apply it themselves. Older Flutter versions keep resolving to 0.9.0.
+* The example app uses built-in Kotlin too.
+
 ## 0.9.0
 
 * **Android is much faster on low-end phones.** Measured on a Moto e32 with a 4:26 MP3 (44.1 kHz stereo), profile build, same run:
