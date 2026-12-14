@@ -6,7 +6,7 @@
   * WAV output is written through a 256 KB buffer instead of one unbuffered file write per decoder chunk.
   * Decode jobs run on reused threads just below normal priority (nice 9), so the UI and audio threads come first.
 * Android: `convertToWav`, `convertToM4a` and `trimAudio` use the sample rate and channel count the decoder actually outputs, which can differ from the container (e.g. HE-AAC, parametric stereo). Decoders that output float PCM are converted to 16-bit.
-* Android: a decoder that outputs PCM other than 16-bit or float, or changes its output format mid-stream, now fails with an error. 0.8.x treated such output as 16-bit and wrote a corrupt file.
+* Android: decoder output in 8, 24 or 32-bit integer PCM (for example 24-bit WAV or FLAC on Android 12 and later) is converted to 16-bit. 0.8.x treated such output as 16-bit and wrote a corrupt file. Any other encoding, or a decoder that changes its output format mid-stream, now fails with an error.
 * **Android Gradle Plugin 9 with built-in Kotlin** (#51, #52 by @MjnMixael) — the Kotlin Gradle Plugin is only applied when AGP does not compile Kotlin itself, so apps can turn on `android.builtInKotlin`.
 * **Fix `OutOfMemoryError` on Android for long recordings** (#49) — `convertToM4a` collected the entire decoded track before encoding started, so a three hour file needed ~1.9 GB of PCM in memory and crashed on the Android heap limit. Decoding and AAC encoding now run interleaved, keeping peak memory independent of the audio duration.
   * `trimAudio` no longer buffers the trimmed range either (both the M4A and the WAV output path stream to disk), on Android and Windows.
