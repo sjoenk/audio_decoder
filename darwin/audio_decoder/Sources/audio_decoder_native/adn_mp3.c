@@ -4,7 +4,7 @@
 // AVFoundation trims the MP3 decoder delay inconsistently: decoding the same
 // file twice can give lengths 529 frames apart, and MPEG-2 files come out
 // over a thousand frames longer than on other platforms. dr_mp3 gives the
-// same samples every time and on every platform.
+// same samples every time: on arm64 the same bytes as the Android plugin.
 
 // No fused multiply-add, so the samples match the Android build (which
 // compiles with -ffp-contract=off) bit for bit.

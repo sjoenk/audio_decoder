@@ -1,7 +1,8 @@
 // In-process MP3 decoding and PCM conversion for the iOS and macOS plugin.
 //
 // The same C code as the Android plugin (android/src/main/cpp), without the
-// JNI glue, so MP3 decodes to the same samples on every platform.
+// JNI glue, so MP3 decodes to the same samples as on Android (bit for bit on
+// arm64).
 
 #ifndef AUDIO_DECODER_NATIVE_H
 #define AUDIO_DECODER_NATIVE_H

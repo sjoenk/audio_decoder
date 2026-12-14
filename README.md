@@ -29,8 +29,8 @@ The example app demonstrates all features with a Material 3 interface and wavefo
 
 | Platform | Native API |
 |----------|------------|
-| iOS | AVFoundation (AVAssetReader) |
-| macOS | AVFoundation (AVAssetReader) |
+| iOS | AVFoundation (AVAssetReader); MP3 through [dr_mp3](https://github.com/mackron/dr_libs) |
+| macOS | AVFoundation (AVAssetReader); MP3 through [dr_mp3](https://github.com/mackron/dr_libs) |
 | Android | MediaExtractor + MediaCodec; MP3 through [dr_mp3](https://github.com/mackron/dr_libs) |
 | Windows | Media Foundation (IMFSourceReader) |
 | Linux | GStreamer |
@@ -44,6 +44,10 @@ MediaCodec hands over one MP3 frame (about 26 ms of audio) per buffer round trip
 - `trimAudio` on an MP3 cuts at the exact sample.
 - If the native library cannot be loaded or a file cannot be opened, the plugin falls back to MediaCodec.
 - The native library adds about 60 KB per ABI (arm64-v8a). Building the plugin needs the Android NDK, which Flutter's Gradle setup installs on demand (`ndkVersion` 28.2).
+
+### iOS and macOS: MP3 through the same decoder
+
+AVFoundation trims the MP3 decoder delay inconsistently: the same file can decode to lengths 529 frames apart from one call to the next. iOS and macOS therefore decode MP3 with the same dr_mp3 and conversion code as Android, for `convertToWav`, `trimAudio` to WAV and `getWaveform`. The output is the same on every run, and on arm64 (every iPhone, Apple silicon Macs) byte for byte the same as on Android. M4A output still goes through AVFoundation.
 
 ## Getting started
 
