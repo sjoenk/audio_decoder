@@ -67,16 +67,6 @@ jobs:
       - name: Integration tests
         working-directory: example
         run: xvfb-run -a flutter test integration_test/plugin_integration_test.dart -d linux -r expanded
-      - name: Diagnose a crashing Linux run
-        if: failure()
-        working-directory: example
-        run: |
-          sudo apt-get install -y gdb
-          flutter build linux --debug -t integration_test/plugin_integration_test.dart
-          timeout 300 xvfb-run -a gdb -batch -ex "set pagination off" -ex run \
-            -ex "thread apply all bt 25" \
-            --args build/linux/x64/debug/bundle/audio_decoder_example 2>&1 | \
-            grep -v "^\[New Thread\|^\[Thread .* exited" | tail -250 || true
 
   windows:
     runs-on: windows-latest
