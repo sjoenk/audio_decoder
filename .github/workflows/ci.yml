@@ -67,6 +67,13 @@ jobs:
       - name: Integration tests
         working-directory: example
         run: xvfb-run -a flutter test integration_test/plugin_integration_test.dart -d linux -r expanded
+      - name: Diagnose a crashing Linux run
+        if: failure()
+        working-directory: example
+        run: |
+          ulimit -c 0
+          xvfb-run -a flutter test integration_test/plugin_integration_test.dart -d linux \
+            --plain-name "Error handling" -v 2>&1 | grep -v "^\[ *[0-9]* ms\] *$" | tail -200
 
   windows:
     runs-on: windows-latest
