@@ -58,6 +58,9 @@ android {
 
     dependencies {
         testImplementation("org.jetbrains.kotlin:kotlin-test")
+        // KGP picks the JUnit 5 variant of kotlin-test from useJUnitPlatform();
+        // built-in Kotlin does not, so name it.
+        testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
         testImplementation("org.mockito:mockito-core:5.25.0")
     }
 
