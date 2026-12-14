@@ -1131,61 +1131,75 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             // muxer and removes the partial file.
             currentChunk = source.next()
             while (!encOutputDone) {
-                if (!encInputDone) {
-                    val idx = encoder.dequeueInputBuffer(CODEC_TIMEOUT_US)
-                    if (idx >= 0) {
-                        val buf = encoder.getInputBuffer(idx)!!
-                        buf.clear()
-                        // Fill whole frames only, so the frame count below stays
-                        // exact even when the buffer size is not a multiple of
-                        // the frame size (e.g. multi-channel audio). Buffers too
-                        // small for a single frame fall back to a plain fill.
-                        val alignedCapacity = (buf.remaining() / bytesPerFrame) * bytesPerFrame
-                        val limit = if (alignedCapacity > 0) alignedCapacity else buf.remaining()
-                        var written = 0
-                        while (written < limit) {
-                            val chunk = currentChunk ?: break
-                            val toCopy = minOf(chunk.size - chunkOffset, limit - written)
-                            buf.put(chunk, chunkOffset, toCopy)
-                            written += toCopy
-                            chunkOffset += toCopy
-                            if (chunkOffset >= chunk.size) {
-                                currentChunk = source.next()
-                                chunkOffset = 0
-                            }
+                // Same pattern as the decoder loop: queue PCM into every free
+                // input buffer and drain every finished output buffer without
+                // waiting, and only block when neither made progress. Waiting
+                // up to 10 ms for an input and then 10 ms for an output buffer
+                // on every turn (one turn per 1024-sample AAC frame) made WAV
+                // to M4A take over two minutes for a 4.5 minute song on a
+                // Moto e32.
+                var progressed = false
+                while (!encInputDone) {
+                    val idx = encoder.dequeueInputBuffer(0L)
+                    if (idx < 0) break
+                    progressed = true
+                    val buf = encoder.getInputBuffer(idx)!!
+                    buf.clear()
+                    // Fill whole frames only, so the frame count below stays
+                    // exact even when the buffer size is not a multiple of
+                    // the frame size (e.g. multi-channel audio). Buffers too
+                    // small for a single frame fall back to a plain fill.
+                    val alignedCapacity = (buf.remaining() / bytesPerFrame) * bytesPerFrame
+                    val limit = if (alignedCapacity > 0) alignedCapacity else buf.remaining()
+                    var written = 0
+                    while (written < limit) {
+                        val chunk = currentChunk ?: break
+                        val toCopy = minOf(chunk.size - chunkOffset, limit - written)
+                        buf.put(chunk, chunkOffset, toCopy)
+                        written += toCopy
+                        chunkOffset += toCopy
+                        if (chunkOffset >= chunk.size) {
+                            currentChunk = source.next()
+                            chunkOffset = 0
                         }
-                        // Derive the timestamp from the running frame count
-                        // instead of accumulating per-buffer deltas, which would
-                        // drift on long recordings.
-                        val presentationTimeUs = framesEncoded * 1_000_000L / sampleRate
-                        if (written == 0) {
-                            encoder.queueInputBuffer(idx, 0, 0, presentationTimeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            encInputDone = true
-                        } else {
-                            encoder.queueInputBuffer(idx, 0, written, presentationTimeUs, 0)
-                            framesEncoded += written / bytesPerFrame
-                        }
+                    }
+                    // Derive the timestamp from the running frame count
+                    // instead of accumulating per-buffer deltas, which would
+                    // drift on long recordings.
+                    val presentationTimeUs = framesEncoded * 1_000_000L / sampleRate
+                    if (written == 0) {
+                        encoder.queueInputBuffer(idx, 0, 0, presentationTimeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        encInputDone = true
+                    } else {
+                        encoder.queueInputBuffer(idx, 0, written, presentationTimeUs, 0)
+                        framesEncoded += written / bytesPerFrame
                     }
                 }
-                val idx = encoder.dequeueOutputBuffer(encBufferInfo, CODEC_TIMEOUT_US)
-                if (idx >= 0) {
-                    if (encBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                        encOutputDone = true
+                var timeoutUs = if (progressed) 0L else CODEC_TIMEOUT_US
+                while (!encOutputDone) {
+                    val idx = encoder.dequeueOutputBuffer(encBufferInfo, timeoutUs)
+                    timeoutUs = 0L
+                    if (idx >= 0) {
+                        if (encBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            encOutputDone = true
+                        }
+                        // Codec-specific data reaches the muxer through the output
+                        // format, so it must not be written as a sample.
+                        val isCodecConfig = encBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                        if (encBufferInfo.size > 0 && muxerStarted && !isCodecConfig) {
+                            val buf = encoder.getOutputBuffer(idx)!!
+                            buf.position(encBufferInfo.offset)
+                            buf.limit(encBufferInfo.offset + encBufferInfo.size)
+                            muxer.writeSampleData(muxerTrackIndex, buf, encBufferInfo)
+                        }
+                        encoder.releaseOutputBuffer(idx, false)
+                    } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        muxerTrackIndex = muxer.addTrack(encoder.outputFormat)
+                        muxer.start()
+                        muxerStarted = true
+                    } else if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        break
                     }
-                    // Codec-specific data reaches the muxer through the output
-                    // format, so it must not be written as a sample.
-                    val isCodecConfig = encBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                    if (encBufferInfo.size > 0 && muxerStarted && !isCodecConfig) {
-                        val buf = encoder.getOutputBuffer(idx)!!
-                        buf.position(encBufferInfo.offset)
-                        buf.limit(encBufferInfo.offset + encBufferInfo.size)
-                        muxer.writeSampleData(muxerTrackIndex, buf, encBufferInfo)
-                    }
-                    encoder.releaseOutputBuffer(idx, false)
-                } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    muxerTrackIndex = muxer.addTrack(encoder.outputFormat)
-                    muxer.start()
-                    muxerStarted = true
                 }
             }
 
