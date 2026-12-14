@@ -29,12 +29,16 @@ The example app demonstrates all features with a Material 3 interface and wavefo
 
 | Platform | Native API |
 |----------|------------|
-| iOS | AVFoundation (AVAssetReader) |
-| macOS | AVFoundation (AVAssetReader) |
+| iOS | AVFoundation (AVAssetReader); MP3 through [dr_mp3](https://github.com/mackron/dr_libs) |
+| macOS | AVFoundation (AVAssetReader); MP3 through [dr_mp3](https://github.com/mackron/dr_libs) |
 | Android | MediaExtractor + MediaCodec |
 | Windows | Media Foundation (IMFSourceReader) |
 | Linux | GStreamer |
 | Web | Web Audio API |
+
+### iOS and macOS: MP3 through dr_mp3
+
+AVFoundation trims the MP3 decoder delay inconsistently: the same file can decode to lengths 529 frames apart from one call to the next. iOS and macOS therefore decode MP3 with [dr_mp3](https://github.com/mackron/dr_libs) (public domain / MIT-0) for `convertToWav`, `trimAudio` to WAV and `getWaveform`. The output is the same on every run, and `trimAudio` on an MP3 cuts at the exact sample. M4A output still goes through AVFoundation, and if dr_mp3 cannot open a file AVFoundation is used.
 
 ## Getting started
 

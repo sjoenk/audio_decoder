@@ -6,12 +6,22 @@ import Cocoa
 import FlutterMacOS
 #endif
 import AVFoundation
+#if canImport(audio_decoder_native)
+import audio_decoder_native
+#endif
 
 public class AudioDecoderPlugin: NSObject, FlutterPlugin {
     /// Standard RIFF/WAV header size in bytes (no extra chunks).
     private static let wavHeaderSize = 44
     /// Maximum PCM data size for a valid WAV file (~4 GB).
     private static let maxWavDataSize: Int64 = 0xFFFF_FFFF - 36
+    /// Frames per chunk read from the native MP3 decoder.
+    private static let nativeChunkFrames = 8192
+
+    /// Whether MP3 is decoded with dr_mp3 instead of AVFoundation. Only the
+    /// integration tests and the benchmark turn it off (method channel call
+    /// "setNativeMp3Enabled").
+    private static var nativeMp3Enabled = true
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         #if os(iOS)
@@ -29,6 +39,12 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
+        case "setNativeMp3Enabled":
+            // Not part of the Dart API: lets the tests and the benchmark
+            // compare the native MP3 decoder with AVFoundation.
+            let args = call.arguments as? [String: Any]
+            AudioDecoderPlugin.nativeMp3Enabled = args?["enabled"] as? Bool ?? true
+            result(true)
         case "convertToWav":
             guard let args = call.arguments as? [String: Any],
                   let inputPath = args["inputPath"] as? String,
@@ -179,6 +195,15 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         }
 
         let asset = AVURLAsset(url: inputURL)
+
+        if let mp3 = openNativeMp3(path: inputPath, asset: asset) {
+            defer { adn_mp3_close(mp3) }
+            try writeNativeMp3Wav(
+                mp3, outputURL: outputURL,
+                sampleRate: targetSampleRate, channels: targetChannels, bitsPerSample: targetBitDepth ?? 16,
+                frameRange: nil, overflowCode: 7, createFileFailedCode: 6)
+            return
+        }
 
         guard let assetReader = try? AVAssetReader(asset: asset) else {
             throw NSError(domain: "AudioDecoder", code: 1,
@@ -434,6 +459,16 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                 throw exportSession.error ?? NSError(domain: "AudioDecoder", code: 31,
                               userInfo: [NSLocalizedDescriptionKey: "Trim export failed"])
             }
+        } else if let mp3 = openNativeMp3(path: inputPath, asset: asset) {
+            defer { adn_mp3_close(mp3) }
+            // Cut at the exact sample, like the Android plugin.
+            let rate = Int64(adn_mp3_sample_rate(mp3))
+            let startFrame = Int64(startMs) * rate / 1000
+            let endFrame = Int64(endMs) * rate / 1000
+            try writeNativeMp3Wav(
+                mp3, outputURL: outputURL,
+                sampleRate: nil, channels: nil, bitsPerSample: 16,
+                frameRange: startFrame..<max(startFrame, endFrame), overflowCode: 38, createFileFailedCode: 37)
         } else {
             guard let assetReader = try? AVAssetReader(asset: asset) else {
                 throw NSError(domain: "AudioDecoder", code: 32,
@@ -518,6 +553,13 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
 
         let url = URL(fileURLWithPath: path)
         let asset = AVURLAsset(url: url)
+
+        if let mp3 = openNativeMp3(path: path, asset: asset) {
+            defer { adn_mp3_close(mp3) }
+            let accumulator = WaveformAccumulator(numberOfSamples: numberOfSamples)
+            try readNativeMp3(mp3, frameRange: nil) { accumulator.addPcm($0) }
+            return accumulator.build(normalization: normalization)
+        }
 
         guard let assetReader = try? AVAssetReader(asset: asset) else {
             throw NSError(domain: "AudioDecoder", code: 40,
@@ -757,6 +799,129 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         // Seek back and write the final WAV header with the actual data size.
         // The Int cast is safe: totalPcmBytes is validated against maxWavDataSize (< 2^32),
         // so the value always fits within Int on 64-bit Apple platforms.
+        fileHandle.seek(toFileOffset: 0)
+        fileHandle.write(buildWavHeader(pcmDataSize: Int(totalPcmBytes),
+                                        sampleRate: sampleRate, channels: channels, bitsPerSample: bitsPerSample))
+        success = true
+    }
+
+    // MARK: - Native MP3
+
+    /// Opens the asset's file with dr_mp3 when its audio track is MP3, or
+    /// returns nil to decode with AVFoundation.
+    ///
+    /// AVFoundation trims the MP3 decoder delay inconsistently: the same file
+    /// can decode to lengths 529 frames apart from one call to the next, and
+    /// MPEG-2 files come out more than a thousand frames longer than on other
+    /// platforms. dr_mp3 gives the same samples every time, and the same as
+    /// the Android plugin.
+    private func openNativeMp3(path: String, asset: AVURLAsset) -> OpaquePointer? {
+        guard AudioDecoderPlugin.nativeMp3Enabled,
+              let track = asset.tracks(withMediaType: .audio).first,
+              let formatDesc = track.formatDescriptions.first,
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(
+                  formatDesc as! CMAudioFormatDescription),
+              asbd.pointee.mFormatID == kAudioFormatMPEGLayer3 else {
+            return nil
+        }
+        return path.withCString { adn_mp3_open($0) }
+    }
+
+    /// Hands the decoded 16-bit PCM of [mp3] to [consume] chunk by chunk.
+    /// [frameRange] limits the output to those frames.
+    private func readNativeMp3(
+        _ mp3: OpaquePointer,
+        frameRange: Range<Int64>?,
+        consume: (UnsafeRawBufferPointer) throws -> Void
+    ) throws {
+        let channels = Int(adn_mp3_channels(mp3))
+        var remaining = Int64.max
+        if let range = frameRange {
+            remaining = range.count > 0 ? Int64(range.count) : 0
+            if range.lowerBound > 0 && adn_mp3_seek(mp3, UInt64(range.lowerBound)) == 0 {
+                remaining = 0
+            }
+        }
+        var buffer = [Int16](repeating: 0, count: AudioDecoderPlugin.nativeChunkFrames * channels)
+        while remaining > 0 {
+            let want = Int(min(Int64(AudioDecoderPlugin.nativeChunkFrames), remaining))
+            let frames = buffer.withUnsafeMutableBufferPointer { adn_mp3_read(mp3, $0.baseAddress!, want) }
+            if frames == 0 { break }
+            remaining -= Int64(frames)
+            try buffer.withUnsafeBytes { raw in
+                try consume(UnsafeRawBufferPointer(rebasing: raw[0..<(frames * channels * 2)]))
+            }
+        }
+    }
+
+    /// Decodes [mp3] to a WAV file, converting channels, sample rate and bit
+    /// depth in C with the same arithmetic as the Android plugin.
+    private func writeNativeMp3Wav(
+        _ mp3: OpaquePointer,
+        outputURL: URL,
+        sampleRate targetSampleRate: Int?,
+        channels targetChannels: Int?,
+        bitsPerSample: Int,
+        frameRange: Range<Int64>?,
+        overflowCode: Int,
+        createFileFailedCode: Int
+    ) throws {
+        let sourceRate = Int(adn_mp3_sample_rate(mp3))
+        let sourceChannels = Int(adn_mp3_channels(mp3))
+        let sampleRate = targetSampleRate ?? sourceRate
+        let channels = targetChannels ?? sourceChannels
+        guard let converter = adn_converter_create(
+            Int32(sourceRate), Int32(sourceChannels), Int32(sampleRate), Int32(channels), Int32(bitsPerSample)
+        ) else {
+            throw NSError(domain: "AudioDecoder", code: 8,
+                          userInfo: [NSLocalizedDescriptionKey:
+                                        "Unsupported output format: \(sampleRate) Hz, \(channels) channels, \(bitsPerSample)-bit"])
+        }
+        defer { adn_converter_destroy(converter) }
+
+        let fm = FileManager.default
+        let outputPath = outputURL.path
+        guard fm.createFile(atPath: outputPath, contents: nil) else {
+            throw NSError(domain: "AudioDecoder", code: createFileFailedCode,
+                          userInfo: [NSLocalizedDescriptionKey: "Cannot create output file at \(outputPath)"])
+        }
+        let fileHandle = try FileHandle(forWritingTo: outputURL)
+        var success = false
+        defer {
+            try? fileHandle.close()
+            if !success {
+                try? fm.removeItem(at: outputURL)
+            }
+        }
+
+        fileHandle.write(buildWavHeader(pcmDataSize: 0,
+                                        sampleRate: sampleRate, channels: channels, bitsPerSample: bitsPerSample))
+        var totalPcmBytes: Int64 = 0
+        func write(_ count: Int, _ bytes: UnsafePointer<UInt8>?) throws {
+            if count < 0 {
+                throw NSError(domain: "AudioDecoder", code: 9,
+                              userInfo: [NSLocalizedDescriptionKey: "Out of memory while converting PCM"])
+            }
+            guard count > 0, let bytes = bytes else { return }
+            totalPcmBytes += Int64(count)
+            if totalPcmBytes > AudioDecoderPlugin.maxWavDataSize {
+                throw NSError(domain: "AudioDecoder", code: overflowCode,
+                              userInfo: [NSLocalizedDescriptionKey:
+                                            "WAV output exceeds maximum size (~4 GB). Consider splitting the audio into shorter segments."])
+            }
+            fileHandle.write(Data(bytes: bytes, count: count))
+        }
+
+        try readNativeMp3(mp3, frameRange: frameRange) { pcm in
+            var out: UnsafePointer<UInt8>?
+            let count = adn_converter_process(
+                converter, pcm.baseAddress!.assumingMemoryBound(to: UInt8.self), pcm.count, &out)
+            try write(count, out)
+        }
+        var out: UnsafePointer<UInt8>?
+        let count = adn_converter_finish(converter, &out)
+        try write(count, out)
+
         fileHandle.seek(toFileOffset: 0)
         fileHandle.write(buildWavHeader(pcmDataSize: Int(totalPcmBytes),
                                         sampleRate: sampleRate, channels: channels, bitsPerSample: bitsPerSample))
