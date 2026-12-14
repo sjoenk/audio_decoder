@@ -70,11 +70,13 @@ jobs:
       - name: Diagnose a crashing Linux run
         if: failure()
         working-directory: example
-        env:
-          GST_DEBUG: "2"
         run: |
-          timeout 300 xvfb-run -a flutter run -d linux --debug \
-            -t integration_test/plugin_integration_test.dart 2>&1 | tail -120 || true
+          sudo apt-get install -y gdb
+          flutter build linux --debug -t integration_test/plugin_integration_test.dart
+          timeout 300 xvfb-run -a gdb -batch -ex "set pagination off" -ex run \
+            -ex "thread apply all bt 25" \
+            --args build/linux/x64/debug/bundle/audio_decoder_example 2>&1 | \
+            grep -v "^\[New Thread\|^\[Thread .* exited" | tail -250 || true
 
   windows:
     runs-on: windows-latest
