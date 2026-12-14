@@ -55,6 +55,11 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         /// (method channel call "setNativeMp3Enabled") to compare with MediaCodec.
         @Volatile private var nativeMp3Enabled = true
 
+        /// Whether conversions resample and mix in C (pcm_converter.c) instead
+        /// of in Kotlin. Both give the same bytes; hidden toggle
+        /// "setNativeConverterEnabled" lets the tests prove that.
+        @Volatile private var nativeConverterEnabled = true
+
         /**
          * Runs every decode job. Threads are reused between calls and run
          * just below normal priority, so a conversion yields the CPU to the UI
@@ -100,6 +105,10 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             // benchmark compare the native MP3 decoder with MediaCodec.
             "setNativeMp3Enabled" -> {
                 nativeMp3Enabled = call.argument<Boolean>("enabled") ?: true
+                result.success(NativeMp3Decoder.isAvailable)
+            }
+            "setNativeConverterEnabled" -> {
+                nativeConverterEnabled = call.argument<Boolean>("enabled") ?: true
                 result.success(NativeMp3Decoder.isAvailable)
             }
             "convertToWav" -> {
@@ -401,6 +410,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             // The decoder's real output format can differ from the
             // container's (e.g. HE-AAC doubles the rate).
             source.prime()
+            // The Kotlin converter also validates the arguments.
             val converter = PcmConverter(
                 sourceSampleRate = source.sampleRate,
                 sourceChannels = source.channelCount,
@@ -408,15 +418,30 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                 outputChannels = targetChannels ?: source.channelCount,
                 outputBitsPerSample = bitsPerSample,
             )
-            writeWav(outputPath, converter.outputSampleRate, converter.outputChannels, bitsPerSample) { write ->
-                var chunk = source.next()
-                while (chunk != null) {
-                    val converted = converter.process(chunk)
-                    write(converted.bytes, converted.size)
-                    chunk = source.next()
+            val native = if (nativeConverterEnabled) {
+                NativePcmConverter.create(
+                    source.sampleRate,
+                    source.channelCount,
+                    converter.outputSampleRate,
+                    converter.outputChannels,
+                    bitsPerSample,
+                )
+            } else {
+                null
+            }
+            try {
+                writeWav(outputPath, converter.outputSampleRate, converter.outputChannels, bitsPerSample) { write ->
+                    var chunk = source.next()
+                    while (chunk != null) {
+                        val converted = native?.process(chunk, chunk.size) ?: converter.process(chunk)
+                        write(converted.bytes, converted.size)
+                        chunk = source.next()
+                    }
+                    val rest = native?.finish() ?: converter.finish()
+                    write(rest.bytes, rest.size)
                 }
-                val rest = converter.finish()
-                write(rest.bytes, rest.size)
+            } finally {
+                native?.close()
             }
         }
     }

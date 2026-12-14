@@ -27,6 +27,10 @@ const _channel = MethodChannel('audio_decoder');
 Future<bool> setNativeMp3(bool enabled) async =>
     await _channel.invokeMethod<bool>('setNativeMp3Enabled', {'enabled': enabled}) ?? false;
 
+/// Switches the Android plugin between the C and the Kotlin PCM converter.
+Future<bool> setNativeConverter(bool enabled) async =>
+    await _channel.invokeMethod<bool>('setNativeConverterEnabled', {'enabled': enabled}) ?? false;
+
 /// How far the native decoder's PCM is from MediaCodec's.
 class PcmComparison {
   PcmComparison(Int16List reference, Int16List actual)
@@ -80,6 +84,7 @@ void main() {
 
   tearDownAll(() async {
     await setNativeMp3(true);
+    await setNativeConverter(true);
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
@@ -147,5 +152,34 @@ void main() {
       // 2.5 s at 44.1 kHz stereo 16-bit, to the sample.
       expect(wav.length - 44, 110250 * 2 * 2);
     });
+  });
+  group('C converter gives the same bytes as the Kotlin one', skip: !Platform.isAndroid, () {
+    const configs = <(String, int?, int?, int?)>[
+      ('test_tone.wav', 22050, 1, 16),
+      ('test_tone.wav', 48000, 2, 24),
+      ('test_tone.m4a', 16000, 1, 8),
+      ('test_tone.m4a', null, 1, 32),
+      ('mp3_vbr_stereo_44k.mp3', 22050, 1, 16),
+      ('mp3_vbr_stereo_44k.mp3', 8000, 2, 16),
+      ('mp3_cbr_mono_22k_noxing.mp3', 44100, 2, 16),
+      ('mp3_mpeg2_stereo_16k.mp3', 44100, 1, 24),
+    ];
+    for (final (asset, rate, channels, bits) in configs) {
+      testWidgets('$asset to ${rate ?? 'source'} Hz, $channels ch, $bits bit', (tester) async {
+        await setNativeMp3(true);
+        final input = await copyAsset(asset);
+        Future<Uint8List> convert(bool native) async {
+          await setNativeConverter(native);
+          final out = '${tempDir.path}/conv.${native ? 'c' : 'kotlin'}.wav';
+          await AudioDecoder.convertToWav(input, out, sampleRate: rate, channels: channels, bitDepth: bits);
+          return File(out).readAsBytes();
+        }
+
+        final kotlin = await convert(false);
+        final c = await convert(true);
+        expect(c.length, kotlin.length);
+        expect(c, orderedEquals(kotlin));
+      });
+    }
   });
 }
