@@ -107,11 +107,34 @@ static PcmInfo DecodeToPcmStream(
         gst_object_unref(pipeline);
     };
 
+    // gst_app_sink_pull_sample() blocks until a sample or EOS arrives, and
+    // a pipeline that fails (missing file, no decoder, corrupt data) posts an
+    // ERROR on the bus but never sends EOS, so a blocking pull would hang the
+    // call forever. Pull with a timeout and check the bus in between.
+    GstBus* bus = gst_element_get_bus(pipeline);
+    auto throwIfError = [&]() {
+        GstMessage* msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+        if (!msg) return;
+        GError* err = nullptr;
+        gchar* debug = nullptr;
+        gst_message_parse_error(msg, &err, &debug);
+        std::string message = err ? err->message : "Unknown GStreamer error";
+        if (err) g_error_free(err);
+        g_free(debug);
+        gst_message_unref(msg);
+        throw std::runtime_error("Decoding failed: " + message);
+    };
+
     bool gotCaps = false;
     try {
         while (true) {
-            GstSample* sample = gst_app_sink_pull_sample(GST_APP_SINK(sink));
-            if (!sample) break;
+            GstSample* sample = gst_app_sink_try_pull_sample(
+                GST_APP_SINK(sink), 100 * GST_MSECOND);
+            if (!sample) {
+                throwIfError();
+                if (gst_app_sink_is_eos(GST_APP_SINK(sink))) break;
+                continue;
+            }
 
             if (!gotCaps) {
                 GstCaps* caps = gst_sample_get_caps(sample);
@@ -153,10 +176,12 @@ static PcmInfo DecodeToPcmStream(
             gst_sample_unref(sample);
         }
     } catch (...) {
+        gst_object_unref(bus);
         cleanup();
         throw;
     }
 
+    gst_object_unref(bus);
     cleanup();
     return info;
 }
@@ -703,17 +728,39 @@ struct _AudioDecoderPluginClass {
 
 G_DEFINE_TYPE(AudioDecoderPlugin, audio_decoder_plugin, g_object_get_type())
 
+struct PendingResponse {
+    FlMethodCall* method_call;
+    FlMethodResponse* response;
+};
+
+static gboolean respond_on_main_thread(gpointer data) {
+    auto* pending = static_cast<PendingResponse*>(data);
+    fl_method_call_respond(pending->method_call, pending->response, nullptr);
+    g_object_unref(pending->response);
+    g_object_unref(pending->method_call);
+    delete pending;
+    return G_SOURCE_REMOVE;
+}
+
+// The work runs on detached std::threads, but the Flutter Linux embedder and
+// GLib objects behind FlMethodCall are not thread-safe: responding from a
+// worker thread raced with the engine and crashed the app on newer Flutter
+// and GLib releases. Responses are therefore handed to the main loop.
+static void send_response(FlMethodCall* method_call, FlMethodResponse* response) {
+    auto* pending = new PendingResponse{
+        FL_METHOD_CALL(g_object_ref(method_call)), response};
+    g_main_context_invoke(nullptr, respond_on_main_thread, pending);
+}
+
 static void send_success(FlMethodCall* method_call, FlValue* result) {
-    g_autoptr(FlMethodResponse) response =
-        FL_METHOD_RESPONSE(fl_method_success_response_new(result));
-    fl_method_call_respond(method_call, response, nullptr);
+    send_response(method_call,
+                  FL_METHOD_RESPONSE(fl_method_success_response_new(result)));
 }
 
 static void send_error(FlMethodCall* method_call, const char* code,
                        const char* message) {
-    g_autoptr(FlMethodResponse) response =
-        FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr));
-    fl_method_call_respond(method_call, response, nullptr);
+    send_response(method_call,
+                  FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr)));
 }
 
 static void handle_method_call(AudioDecoderPlugin* self,
