@@ -45,12 +45,30 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Build example APK
+      - name: Build example APK (built-in Kotlin)
         working-directory: example
-        run: flutter build apk --debug
-      - name: Kotlin unit tests
+        shell: bash
+        run: |
+          flutter build apk --debug 2>&1 | tee build.log
+          # Flutter warns when the app or a plugin still applies KGP.
+          if grep -E "applies the Kotlin Gradle Plugin|plugins that apply Kotlin Gradle Plugin" build.log; then
+            echo "::error::The example app or the plugin applies the Kotlin Gradle Plugin"
+            exit 1
+          fi
+      - name: Kotlin unit tests (built-in Kotlin)
         working-directory: example/android
         run: ./gradlew :audio_decoder:testDebugUnitTest
+      - name: Kotlin bytecode targets Java 17 (built-in Kotlin)
+        run: javap -v $(find example/build/audio_decoder -path '*debug*' -name AudioDecoderPlugin.class | head -1) | grep "major version: 61"
+      # Apps on AGP 8, or on AGP 9 with android.builtInKotlin=false: the Flutter
+      # Gradle Plugin applies the app's KGP to the plugin.
+      - name: Build and Kotlin unit tests (KGP applied by Flutter)
+        working-directory: example/android
+        run: |
+          rm -rf ../build/audio_decoder
+          ./gradlew -Pandroid.builtInKotlin=false :app:assembleDebug :audio_decoder:testDebugUnitTest
+      - name: Kotlin bytecode targets Java 17 (KGP applied by Flutter)
+        run: javap -v $(find example/build/audio_decoder -path '*debug*' -name AudioDecoderPlugin.class | head -1) | grep "major version: 61"
 
   linux:
     runs-on: ubuntu-latest

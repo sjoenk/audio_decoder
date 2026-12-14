@@ -1,6 +1,6 @@
 name: audio_decoder
 description: "Decode MP3, M4A, AAC, FLAC, OGG & more to WAV/PCM using native platform APIs. Convert, trim, and analyze audio — no FFmpeg required."
-version: 0.9.0
+version: 0.9.1
 homepage: https://www.silversoft.nl
 repository: https://github.com/sjoenk/audio_decoder
 issue_tracker: https://github.com/sjoenk/audio_decoder/issues
@@ -20,7 +20,7 @@ screenshots:
 
 environment:
   sdk: ^3.10.8
-  flutter: '>=3.38.0'
+  flutter: '>=3.44.0'
 
 dependencies:
   flutter:

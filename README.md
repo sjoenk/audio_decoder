@@ -55,7 +55,7 @@ Add `audio_decoder` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  audio_decoder: ^0.9.0
+  audio_decoder: ^0.9.1
 ```
 
 Or install via the command line:
