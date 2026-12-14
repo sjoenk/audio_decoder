@@ -445,7 +445,8 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             private set
         var channelCount: Int = track.channelCount
             private set
-        private var floatOutput = false
+        /** PCM encoding of the decoder output; chunks are always handed out as 16-bit. */
+        private var outputEncoding = PCM_ENCODING_16BIT
         /** Set once a chunk was handed out; the format may not change after. */
         private var formatFixed = false
         /** A chunk decoded by [prime] and not yet returned by [next]. */
@@ -519,7 +520,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     val buf = decoder.getOutputBuffer(idx)!!
                     buf.position(bufferInfo.offset)
                     buf.limit(bufferInfo.offset + bufferInfo.size)
-                    chunk = if (floatOutput) floatToPcm16(buf) else ByteArray(bufferInfo.size).also { buf.get(it) }
+                    chunk = toPcm16(buf, outputEncoding)
                 }
                 decoder.releaseOutputBuffer(idx, false)
                 if (chunk != null) {
@@ -578,23 +579,13 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             } else {
                 AudioFormat.ENCODING_PCM_16BIT
             }
-            floatOutput = when (encoding) {
-                AudioFormat.ENCODING_PCM_16BIT -> false
-                AudioFormat.ENCODING_PCM_FLOAT -> true
-                else -> throw Exception("Unsupported decoder output encoding $encoding")
+            if (encoding !in SUPPORTED_DECODER_ENCODINGS) {
+                throw Exception(
+                    "Unsupported decoder output encoding $encoding " +
+                        "(supported: 8, 16, 24 and 32-bit integer PCM and float PCM)"
+                )
             }
-        }
-
-        private fun floatToPcm16(buf: ByteBuffer): ByteArray {
-            val floats = buf.order(ByteOrder.nativeOrder()).asFloatBuffer()
-            val out = ByteArray(floats.remaining() * 2)
-            var i = 0
-            while (floats.hasRemaining()) {
-                val sample = (floats.get() * 32767f).toInt().coerceIn(-32768, 32767)
-                out[i++] = sample.toByte()
-                out[i++] = (sample shr 8).toByte()
-            }
-            return out
+            outputEncoding = encoding
         }
 
         override fun close() {
