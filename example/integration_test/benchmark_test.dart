@@ -42,10 +42,10 @@ const cooldownSeconds = int.fromEnvironment('BENCH_COOLDOWN_SECONDS', defaultVal
 
 const _channel = MethodChannel('audio_decoder');
 
-/// Switches the Android plugin between its in-process MP3 decoder and
-/// MediaCodec (not part of the public API).
+/// Switches the plugin between its in-process MP3 decoder and the platform
+/// decoder (Android, iOS, macOS; not part of the public API).
 Future<void> _setNativeMp3(bool enabled) async {
-  if (Platform.isAndroid) {
+  if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
     await _channel.invokeMethod<bool>('setNativeMp3Enabled', {'enabled': enabled});
   }
 }
@@ -165,9 +165,9 @@ void main() {
     });
   });
 
-  // ── Benchmark: MP3 decoder, MediaCodec vs in-process (Android) ─────
+  // ── Benchmark: MP3 decoder, platform vs in-process (Android, iOS, macOS)
 
-  group('Benchmark: MP3 decoder A/B', skip: !Platform.isAndroid, () {
+  group('Benchmark: MP3 decoder A/B', skip: !(Platform.isAndroid || Platform.isIOS || Platform.isMacOS), () {
     const variants = <String, ({int? sampleRate, int? channels, int? bitDepth})>{
       'default': (sampleRate: null, channels: null, bitDepth: null),
       'mono': (sampleRate: null, channels: 1, bitDepth: null),
@@ -176,7 +176,7 @@ void main() {
     };
     for (final entry in variants.entries) {
       for (final native in [false, true]) {
-        final decoder = native ? 'native' : 'MediaCodec';
+        final decoder = native ? 'native' : (Platform.isAndroid ? 'MediaCodec' : 'AVFoundation');
         testWidgets('MP3 → WAV ${entry.key}, $decoder', (WidgetTester tester) async {
           if (!assetsAvailable) {
             markTestSkipped('test_large.* assets not bundled');
@@ -202,7 +202,7 @@ void main() {
     }
 
     for (final native in [false, true]) {
-      final decoder = native ? 'native' : 'MediaCodec';
+      final decoder = native ? 'native' : (Platform.isAndroid ? 'MediaCodec' : 'AVFoundation');
       testWidgets('MP3 getWaveform 1000, $decoder', (WidgetTester tester) async {
         if (!assetsAvailable) {
           markTestSkipped('test_large.* assets not bundled');
