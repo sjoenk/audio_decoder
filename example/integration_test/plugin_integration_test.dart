@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide testWidgets;
 import 'package:integration_test/integration_test.dart';
 
 import 'package:audio_decoder/audio_decoder.dart';
+
+import 'test_status.dart';
 
 import 'test_helpers.dart';
 
