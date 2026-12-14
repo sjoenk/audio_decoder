@@ -728,17 +728,39 @@ struct _AudioDecoderPluginClass {
 
 G_DEFINE_TYPE(AudioDecoderPlugin, audio_decoder_plugin, g_object_get_type())
 
+struct PendingResponse {
+    FlMethodCall* method_call;
+    FlMethodResponse* response;
+};
+
+static gboolean respond_on_main_thread(gpointer data) {
+    auto* pending = static_cast<PendingResponse*>(data);
+    fl_method_call_respond(pending->method_call, pending->response, nullptr);
+    g_object_unref(pending->response);
+    g_object_unref(pending->method_call);
+    delete pending;
+    return G_SOURCE_REMOVE;
+}
+
+// The work runs on detached std::threads, but the Flutter Linux embedder and
+// GLib objects behind FlMethodCall are not thread-safe: responding from a
+// worker thread raced with the engine and crashed the app on newer Flutter
+// and GLib releases. Responses are therefore handed to the main loop.
+static void send_response(FlMethodCall* method_call, FlMethodResponse* response) {
+    auto* pending = new PendingResponse{
+        FL_METHOD_CALL(g_object_ref(method_call)), response};
+    g_main_context_invoke(nullptr, respond_on_main_thread, pending);
+}
+
 static void send_success(FlMethodCall* method_call, FlValue* result) {
-    g_autoptr(FlMethodResponse) response =
-        FL_METHOD_RESPONSE(fl_method_success_response_new(result));
-    fl_method_call_respond(method_call, response, nullptr);
+    send_response(method_call,
+                  FL_METHOD_RESPONSE(fl_method_success_response_new(result)));
 }
 
 static void send_error(FlMethodCall* method_call, const char* code,
                        const char* message) {
-    g_autoptr(FlMethodResponse) response =
-        FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr));
-    fl_method_call_respond(method_call, response, nullptr);
+    send_response(method_call,
+                  FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr)));
 }
 
 static void handle_method_call(AudioDecoderPlugin* self,
