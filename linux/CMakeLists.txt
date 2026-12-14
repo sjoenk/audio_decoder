@@ -59,6 +59,15 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE flutter
   ${GSTREAMER_LIBRARIES})
 target_compile_options(${PLUGIN_NAME} PRIVATE ${GSTREAMER_CFLAGS_OTHER})
 
+# The plugin reports errors with C++ exceptions. From Flutter 3.50 on,
+# libflutter_linux_gtk.so exports its own _Unwind_RaiseException, which takes
+# the place of libgcc's for every library in the app, and any exception thrown
+# by libstdc++ then ends in std::terminate. Linking the C++ runtime and the
+# unwinder statically, with their symbols kept local, makes the plugin's
+# exceptions use its own copy regardless of what the engine exports.
+target_link_options(${PLUGIN_NAME} PRIVATE
+  -static-libstdc++ -static-libgcc "-Wl,--exclude-libs,ALL")
+
 # List of absolute paths to libraries that should be bundled with the plugin.
 set(audio_decoder_bundled_libraries
   ""
