@@ -107,11 +107,34 @@ static PcmInfo DecodeToPcmStream(
         gst_object_unref(pipeline);
     };
 
+    // gst_app_sink_pull_sample() blocks until a sample or EOS arrives, and
+    // a pipeline that fails (missing file, no decoder, corrupt data) posts an
+    // ERROR on the bus but never sends EOS, so a blocking pull would hang the
+    // call forever. Pull with a timeout and check the bus in between.
+    GstBus* bus = gst_element_get_bus(pipeline);
+    auto throwIfError = [&]() {
+        GstMessage* msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+        if (!msg) return;
+        GError* err = nullptr;
+        gchar* debug = nullptr;
+        gst_message_parse_error(msg, &err, &debug);
+        std::string message = err ? err->message : "Unknown GStreamer error";
+        if (err) g_error_free(err);
+        g_free(debug);
+        gst_message_unref(msg);
+        throw std::runtime_error("Decoding failed: " + message);
+    };
+
     bool gotCaps = false;
     try {
         while (true) {
-            GstSample* sample = gst_app_sink_pull_sample(GST_APP_SINK(sink));
-            if (!sample) break;
+            GstSample* sample = gst_app_sink_try_pull_sample(
+                GST_APP_SINK(sink), 100 * GST_MSECOND);
+            if (!sample) {
+                throwIfError();
+                if (gst_app_sink_is_eos(GST_APP_SINK(sink))) break;
+                continue;
+            }
 
             if (!gotCaps) {
                 GstCaps* caps = gst_sample_get_caps(sample);
@@ -153,10 +176,12 @@ static PcmInfo DecodeToPcmStream(
             gst_sample_unref(sample);
         }
     } catch (...) {
+        gst_object_unref(bus);
         cleanup();
         throw;
     }
 
+    gst_object_unref(bus);
     cleanup();
     return info;
 }
