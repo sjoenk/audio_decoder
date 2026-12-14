@@ -31,6 +31,25 @@ import 'package:audio_decoder/audio_decoder.dart';
 ///    ```
 ///
 /// Results are printed to stdout during the test run.
+///
+/// Low-end phones throttle their CPU after half a minute of full load, so a
+/// test that runs right after another one is measured on a slower CPU. Every
+/// test therefore waits [cooldownSeconds] first (set it with
+/// `--dart-define=BENCH_COOLDOWN_SECONDS=60`).
+const cooldownSeconds = int.fromEnvironment('BENCH_COOLDOWN_SECONDS', defaultValue: 30);
+
+const _channel = MethodChannel('audio_decoder');
+
+/// Switches the Android plugin between its in-process MP3 decoder and
+/// MediaCodec (not part of the public API).
+Future<void> _setNativeMp3(bool enabled) async {
+  if (Platform.isAndroid) {
+    await _channel.invokeMethod<bool>('setNativeMp3Enabled', {'enabled': enabled});
+  }
+}
+
+Future<void> cooldown() => Future<void>.delayed(const Duration(seconds: cooldownSeconds));
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -82,6 +101,7 @@ void main() {
       }
       final out = outputPath('bench_mp3', 'wav');
 
+      await cooldown();
       final sw = Stopwatch()..start();
       await AudioDecoder.convertToWav(mp3Path, out);
       sw.stop();
@@ -97,6 +117,7 @@ void main() {
       }
       final out = outputPath('bench_m4a', 'wav');
 
+      await cooldown();
       final sw = Stopwatch()..start();
       await AudioDecoder.convertToWav(m4aPath, out);
       sw.stop();
@@ -116,6 +137,7 @@ void main() {
       }
       final out = outputPath('bench_stream_mono', 'wav');
 
+      await cooldown();
       final sw = Stopwatch()..start();
       await AudioDecoder.convertToWav(mp3Path, out, channels: 1);
       sw.stop();
@@ -131,6 +153,7 @@ void main() {
       }
       final out = outputPath('bench_stream_24bit', 'wav');
 
+      await cooldown();
       final sw = Stopwatch()..start();
       await AudioDecoder.convertToWav(mp3Path, out, bitDepth: 24);
       sw.stop();
@@ -138,6 +161,54 @@ void main() {
       final size = await File(out).length();
       record('MP3 → WAV (24bit)', sw.elapsedMilliseconds, size);
     });
+  });
+
+  // ── Benchmark: MP3 decoder, MediaCodec vs in-process (Android) ─────
+
+  group('Benchmark: MP3 decoder A/B', skip: !Platform.isAndroid, () {
+    const variants = <String, ({int? sampleRate, int? channels, int? bitDepth})>{
+      'default': (sampleRate: null, channels: null, bitDepth: null),
+      'mono': (sampleRate: null, channels: 1, bitDepth: null),
+      '24bit': (sampleRate: null, channels: null, bitDepth: 24),
+      '22.05 kHz mono': (sampleRate: 22050, channels: 1, bitDepth: null),
+    };
+    for (final entry in variants.entries) {
+      for (final native in [false, true]) {
+        final decoder = native ? 'native' : 'MediaCodec';
+        testWidgets('MP3 → WAV ${entry.key}, $decoder', (WidgetTester tester) async {
+          if (!assetsAvailable) {
+            markTestSkipped('test_large.* assets not bundled');
+            return;
+          }
+          final v = entry.value;
+          final out = outputPath('bench_ab', 'wav');
+          await _setNativeMp3(native);
+          await cooldown();
+          final sw = Stopwatch()..start();
+          await AudioDecoder.convertToWav(mp3Path, out, sampleRate: v.sampleRate, channels: v.channels, bitDepth: v.bitDepth);
+          sw.stop();
+          await _setNativeMp3(true);
+          record('MP3 → WAV (${entry.key}, $decoder)', sw.elapsedMilliseconds, await File(out).length());
+        });
+      }
+    }
+
+    for (final native in [false, true]) {
+      final decoder = native ? 'native' : 'MediaCodec';
+      testWidgets('MP3 getWaveform 1000, $decoder', (WidgetTester tester) async {
+        if (!assetsAvailable) {
+          markTestSkipped('test_large.* assets not bundled');
+          return;
+        }
+        await _setNativeMp3(native);
+        await cooldown();
+        final sw = Stopwatch()..start();
+        await AudioDecoder.getWaveform(mp3Path, numberOfSamples: 1000);
+        sw.stop();
+        await _setNativeMp3(true);
+        record('MP3 getWaveform 1000 ($decoder)', sw.elapsedMilliseconds, 0);
+      });
+    }
   });
 
   // ── Benchmark: convertToM4a ────────────────────────────────────────
@@ -150,6 +221,7 @@ void main() {
       }
       final out = outputPath('bench_wav_m4a', 'm4a');
 
+      await cooldown();
       final sw = Stopwatch()..start();
       await AudioDecoder.convertToM4a(wavPath, out);
       sw.stop();

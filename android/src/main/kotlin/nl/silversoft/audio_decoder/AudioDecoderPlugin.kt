@@ -48,6 +48,13 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         /// Buffer for WAV output writes (decoders deliver chunks of a few KB).
         private const val WAV_WRITE_BUFFER_SIZE = 256 * 1024
 
+        /// Frames per chunk from the native MP3 decoder (~186 ms at 44.1 kHz).
+        private const val NATIVE_CHUNK_FRAMES = 8192
+
+        /// Decode MP3 in process; switched off only by tests and benchmarks
+        /// (method channel call "setNativeMp3Enabled") to compare with MediaCodec.
+        @Volatile private var nativeMp3Enabled = true
+
         /**
          * Runs every decode job. Threads are reused between calls and run
          * just below normal priority, so a conversion yields the CPU to the UI
@@ -89,6 +96,12 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
+            // Not part of the Dart API: lets the integration tests and the
+            // benchmark compare the native MP3 decoder with MediaCodec.
+            "setNativeMp3Enabled" -> {
+                nativeMp3Enabled = call.argument<Boolean>("enabled") ?: true
+                result.success(NativeMp3Decoder.isAvailable)
+            }
             "convertToWav" -> {
                 val inputPath = call.argument<String>("inputPath")
                 val outputPath = call.argument<String>("outputPath")
@@ -425,6 +438,63 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     }
 
     /**
+     * A [PcmSource] that decodes a file, with the PCM format it produces.
+     * Call [prime] before reading [sampleRate] and [channelCount]: some
+     * decoders only know their real output format after the first chunk.
+     */
+    private interface DecodedPcm : PcmSource, Closeable {
+        val sampleRate: Int
+        val channelCount: Int
+        fun prime()
+    }
+
+    /**
+     * Decodes MP3 in this process with [NativeMp3Decoder].
+     *
+     * With [timeRangeUs], only the frames from its start up to (not including)
+     * its end are emitted, cut at the exact sample. MediaCodec can only filter
+     * on whole decoder buffers (one MP3 frame, ~26 ms at 44.1 kHz).
+     */
+    private class NativeMp3Source(
+        private val decoder: NativeMp3Decoder,
+        timeRangeUs: LongRange?,
+    ) : DecodedPcm {
+        override val sampleRate = decoder.sampleRate
+        override val channelCount = decoder.channelCount
+        private val bytesPerFrame = 2 * channelCount
+        private val buffer = ByteArray(NATIVE_CHUNK_FRAMES * bytesPerFrame)
+        /** Frames still to emit; Long.MAX_VALUE without a range. */
+        private var remainingFrames = Long.MAX_VALUE
+
+        init {
+            if (timeRangeUs != null) {
+                val startFrame = usToFrame(timeRangeUs.first)
+                val endFrame = usToFrame(timeRangeUs.last + 1)
+                remainingFrames = (endFrame - startFrame).coerceAtLeast(0)
+                if (startFrame > 0 && !decoder.seekToFrame(startFrame)) remainingFrames = 0
+            }
+        }
+
+        private fun usToFrame(us: Long): Long = us * sampleRate / 1_000_000L
+
+        override fun prime() {}
+
+        override fun next(): ByteArray? {
+            if (remainingFrames <= 0) return null
+            val maxFrames = minOf(NATIVE_CHUNK_FRAMES.toLong(), remainingFrames).toInt()
+            val frames = decoder.read(buffer, maxFrames)
+            if (frames <= 0) {
+                remainingFrames = 0
+                return null
+            }
+            remainingFrames -= frames
+            return buffer.copyOf(frames * bytesPerFrame)
+        }
+
+        override fun close() = decoder.close()
+    }
+
+    /**
      * Decodes an audio track on demand with [MediaCodec].
      *
      * Each [next] call runs the codec loop just far enough to produce one output
@@ -440,10 +510,10 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     private class PcmDecoder(
         private val track: AudioTrackInfo,
         private val timeRangeUs: LongRange? = null,
-    ) : PcmSource, Closeable {
-        var sampleRate: Int = track.sampleRate
+    ) : DecodedPcm {
+        override var sampleRate: Int = track.sampleRate
             private set
-        var channelCount: Int = track.channelCount
+        override var channelCount: Int = track.channelCount
             private set
         /** PCM encoding of the decoder output; chunks are always handed out as 16-bit. */
         private var outputEncoding = PCM_ENCODING_16BIT
@@ -480,7 +550,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
          * hold the decoder's real output format before a caller reads them.
          * [next] returns that chunk first.
          */
-        fun prime() {
+        override fun prime() {
             if (isPrimed) return
             primed = decodeNext()
             isPrimed = true
@@ -598,15 +668,34 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     }
 
     /**
-     * Opens a [PcmDecoder] for [inputPath] and releases both the codec and the
-     * extractor when [block] returns or throws.
+     * Opens a decoder for [inputPath] and releases it when [block] returns or
+     * throws: [NativeMp3Source] for MP3, a MediaCodec [PcmDecoder] otherwise.
      */
     private inline fun <T> withPcmSource(
         inputPath: String,
         timeRangeUs: LongRange? = null,
-        block: (PcmDecoder) -> T,
+        block: (DecodedPcm) -> T,
     ): T {
         val track = extractAudioTrack(inputPath)
+        if (track.mime == MediaFormat.MIMETYPE_AUDIO_MPEG && nativeMp3Enabled) {
+            val native = try {
+                NativeMp3Decoder.open(inputPath)
+            } catch (e: Exception) {
+                track.extractor.release()
+                throw e
+            }
+            if (native != null) {
+                track.extractor.release()
+                val source = try {
+                    NativeMp3Source(native, timeRangeUs)
+                } catch (e: Exception) {
+                    native.close()
+                    throw e
+                }
+                return source.use(block)
+            }
+            // Not a stream dr_mp3 can read: let MediaCodec try.
+        }
         val decoder = try {
             PcmDecoder(track, timeRangeUs)
         } catch (e: Exception) {

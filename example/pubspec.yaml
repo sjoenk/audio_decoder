@@ -57,6 +57,10 @@ flutter:
     - assets/test_tone.m4a
     - assets/test_tone.mp3
     - assets/test_tone.wav
+    - assets/mp3_vbr_stereo_44k.mp3
+    - assets/mp3_cbr_mono_22k_noxing.mp3
+    - assets/mp3_cbr_stereo_48k_id3.mp3
+    - assets/mp3_mpeg2_stereo_16k.mp3
     # Uncomment below for screenshots or demo purposes:
     # - assets/test_medium.m4a
     # - assets/test_medium.mp3
