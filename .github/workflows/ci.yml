@@ -71,9 +71,11 @@ jobs:
         if: failure()
         working-directory: example
         run: |
-          ulimit -c 0
-          xvfb-run -a flutter test integration_test/plugin_integration_test.dart -d linux \
-            --plain-name "Error handling" -v 2>&1 | grep -v "^\[ *[0-9]* ms\] *$" | tail -200
+          for groups in "Bytes API" "getWaveform" "convertToM4a" "convertToWav" "trimAudio|getAudioInfo"; do
+            echo "=== $groups + Error handling"
+            xvfb-run -a flutter test integration_test/plugin_integration_test.dart -d linux -r expanded \
+              --name "($groups|Error handling)" 2>&1 | grep -E "did not complete|tests passed|Some tests failed|\+[0-9]+.*Error" || true
+          done
 
   windows:
     runs-on: windows-latest
