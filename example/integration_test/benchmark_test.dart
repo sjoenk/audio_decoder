@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide testWidgets;
 import 'package:integration_test/integration_test.dart';
 
 import 'package:audio_decoder/audio_decoder.dart';
+
+import 'test_status.dart';
 
 /// Benchmark test that measures conversion speed for large audio files.
 ///
@@ -185,7 +187,13 @@ void main() {
           await _setNativeMp3(native);
           await cooldown();
           final sw = Stopwatch()..start();
-          await AudioDecoder.convertToWav(mp3Path, out, sampleRate: v.sampleRate, channels: v.channels, bitDepth: v.bitDepth);
+          await AudioDecoder.convertToWav(
+            mp3Path,
+            out,
+            sampleRate: v.sampleRate,
+            channels: v.channels,
+            bitDepth: v.bitDepth,
+          );
           sw.stop();
           await _setNativeMp3(true);
           record('MP3 → WAV (${entry.key}, $decoder)', sw.elapsedMilliseconds, await File(out).length());
