@@ -20,15 +20,15 @@ screenshots:
 
 environment:
   sdk: ^3.10.8
-  flutter: '>=3.3.0'
+  flutter: '>=3.38.0'
 
 dependencies:
   flutter:
     sdk: flutter
   flutter_web_plugins:
     sdk: flutter
-  plugin_platform_interface: ^2.0.2
-  web: ^1.1.0
+  plugin_platform_interface: ^2.1.8
+  web: ^1.1.1
 
 dev_dependencies:
   flutter_test:
