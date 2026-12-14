@@ -66,7 +66,7 @@ jobs:
         run: flutter build linux --debug
       - name: Integration tests
         working-directory: example
-        run: xvfb-run -a flutter test integration_test/plugin_integration_test.dart -d linux
+        run: xvfb-run -a flutter test integration_test/plugin_integration_test.dart -d linux -r expanded
 
   windows:
     runs-on: windows-latest
@@ -82,7 +82,7 @@ jobs:
         run: flutter build windows --debug
       - name: Integration tests
         working-directory: example
-        run: flutter test integration_test/plugin_integration_test.dart -d windows
+        run: flutter test integration_test/plugin_integration_test.dart -d windows -r expanded
 
   apple:
     runs-on: macos-latest
@@ -101,7 +101,7 @@ jobs:
         run: flutter build macos --debug
       - name: macOS integration tests
         working-directory: example
-        run: flutter test integration_test/plugin_integration_test.dart -d macos
+        run: flutter test integration_test/plugin_integration_test.dart -d macos -r expanded
 
   web:
     runs-on: ubuntu-latest
