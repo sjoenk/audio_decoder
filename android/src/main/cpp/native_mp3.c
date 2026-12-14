@@ -14,8 +14,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Delay of an MP3 decoder (528 samples of the synthesis filter bank plus one).
+// A LAME/Xing header states the real delay and padding of the encoder, and
+// dr_mp3 removes both. Without such a header Android's MediaCodec still drops
+// the first 529 samples and adds 529 samples of silence at the end, keeping
+// the length a whole number of MP3 frames. The same is done here, so the
+// output matches MediaCodec's in length and alignment for every MP3.
+#define DECODER_DELAY_FRAMES 529
+
 typedef struct {
     drmp3 mp3;
+    // Silent frames still to emit after the last decoded frame.
+    drmp3_uint32 trailingSilence;
 } NativeMp3;
 
 static NativeMp3* fromHandle(jlong handle) {
@@ -40,6 +50,11 @@ Java_nl_silversoft_audio_1decoder_NativeMp3Decoder_nativeOpen(JNIEnv* env, jclas
         if (ok) drmp3_uninit(&decoder->mp3);
         free(decoder);
         return 0;
+    }
+    if (decoder->mp3.delayInPCMFrames == 0 && decoder->mp3.paddingInPCMFrames == 0) {
+        // No LAME header. dr_mp3 applies the delay on read and seek.
+        decoder->mp3.delayInPCMFrames = DECODER_DELAY_FRAMES;
+        decoder->trailingSilence = DECODER_DELAY_FRAMES;
     }
     return (jlong)(intptr_t)decoder;
 }
@@ -82,6 +97,13 @@ Java_nl_silversoft_audio_1decoder_NativeMp3Decoder_nativeRead(
     jbyte* bytes = (*env)->GetByteArrayElements(env, out, NULL);
     if (bytes == NULL) return 0;
     drmp3_uint64 read = drmp3_read_pcm_frames_s16(&decoder->mp3, (drmp3_uint64)frames, (drmp3_int16*)bytes);
+    if (read < (drmp3_uint64)frames && decoder->trailingSilence > 0) {
+        drmp3_uint64 silence = (drmp3_uint64)frames - read;
+        if (silence > decoder->trailingSilence) silence = decoder->trailingSilence;
+        memset(bytes + read * bytesPerFrame, 0, (size_t)(silence * bytesPerFrame));
+        decoder->trailingSilence -= (drmp3_uint32)silence;
+        read += silence;
+    }
     (*env)->ReleaseByteArrayElements(env, out, bytes, 0);
     return (jint)read;
 }
