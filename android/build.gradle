@@ -2,14 +2,14 @@ group = "nl.silversoft.audio_decoder"
 version = "1.0-SNAPSHOT"
 
 buildscript {
-    ext.kotlin_version = "2.2.20"
+    ext.kotlin_version = "2.4.20"
     repositories {
         google()
         mavenCentral()
     }
 
     dependencies {
-        classpath("com.android.tools.build:gradle:8.11.1")
+        classpath("com.android.tools.build:gradle:9.3.1")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version")
     }
 }
@@ -45,15 +45,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // kotlinOptions is gone under built-in Kotlin, where jvmTarget already
-    // follows compileOptions.targetCompatibility (17, as set above). Set it
-    // only on the KGP path, where that default does not apply.
-    plugins.withId("org.jetbrains.kotlin.android") {
-        kotlinOptions {
-            jvmTarget = JavaVersion.VERSION_17
-        }
-    }
-
     sourceSets {
         main.java.srcDirs += "src/main/kotlin"
         test.java.srcDirs += "src/test/kotlin"
@@ -77,6 +68,17 @@ android {
                outputs.upToDateWhen {false}
                showStandardStreams = true
             }
+        }
+    }
+}
+
+// Under built-in Kotlin, jvmTarget already follows
+// compileOptions.targetCompatibility (17, as set above). Set it on the KGP path
+// too, through the kotlin extension (kotlinOptions is deprecated in KGP 2.x).
+plugins.withId("org.jetbrains.kotlin.android") {
+    kotlin {
+        compilerOptions {
+            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
         }
     }
 }
