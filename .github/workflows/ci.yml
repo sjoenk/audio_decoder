@@ -25,6 +25,21 @@ jobs:
       - run: flutter test
       - run: dart pub publish --dry-run
 
+  # The oldest Flutter this release line supports (Dart ^3.10.8).
+  analyze-and-test-min-flutter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.38.x
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze lib test
+      - run: flutter test
+
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -109,6 +124,9 @@ jobs:
       - name: macOS integration tests
         working-directory: example
         run: flutter test integration_test/plugin_integration_test.dart -d macos -r expanded
+      - name: macOS MP3 tests (dr_mp3)
+        working-directory: example
+        run: flutter test integration_test/apple_mp3_test.dart -d macos -r expanded
 
   web:
     runs-on: ubuntu-latest
