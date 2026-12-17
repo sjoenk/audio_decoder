@@ -1,11 +1,14 @@
 import 'dart:typed_data';
 
+import 'audio_cancel_token.dart';
+import 'audio_decoder_exception.dart';
 import 'audio_decoder_platform_interface.dart';
 import 'audio_format.dart';
 import 'audio_info.dart';
 import 'format_options.dart';
 import 'waveform_normalization.dart';
 
+export 'audio_cancel_token.dart';
 export 'audio_conversion_exception.dart';
 export 'audio_decoder_exception.dart';
 export 'audio_format.dart';
@@ -21,6 +24,10 @@ export 'waveform_normalization.dart';
 /// Every method reports failures through the returned [Future]: an
 /// [ArgumentError] for invalid arguments and an [AudioDecoderException] when
 /// the platform cannot read, decode or write the audio.
+///
+/// The conversion, trim and waveform methods take an `onProgress` callback
+/// and an [AudioCancelToken] to stop them; a cancelled call fails with an
+/// [AudioDecoderException] whose [AudioDecoderException.isCancelled] is true.
 ///
 /// On web only the bytes-based methods are available; the file-based methods
 /// fail with an [UnsupportedError]. M4A output (`convertToM4aBytes`, and
@@ -38,6 +45,8 @@ final class AudioDecoder {
   /// [sampleRate] optionally sets the output sample rate (e.g., 44100). Defaults to source sample rate.
   /// [channels] optionally sets the number of output channels (e.g., 1 for mono, 2 for stereo). Defaults to source channels.
   /// [bitDepth] optionally sets the output bit depth (e.g., 16, 24). Defaults to 16.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// Returns the output path on success.
   /// Throws [ArgumentError] if [sampleRate], [channels], or [bitDepth] is invalid.
@@ -48,14 +57,20 @@ final class AudioDecoder {
     int? sampleRate,
     int? channels,
     int? bitDepth,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     _validateWavParameters(sampleRate: sampleRate, channels: channels, bitDepth: bitDepth);
-    return AudioDecoderPlatform.instance.convertToWav(
+    _throwIfCancelled(cancelToken);
+    return AudioDecoderPlatform.instance.convertTo(
       inputPath,
       outputPath,
+      format: AudioFormat.wav,
       sampleRate: sampleRate,
       channels: channels,
       bitDepth: bitDepth,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 
@@ -68,7 +83,8 @@ final class AudioDecoder {
   /// channel count; they default to the source's.
   /// [options] holds settings for one format: [WavOptions] (bit depth) or
   /// [M4aOptions] (bit rate). It must match [format].
-  /// [onProgress] receives the progress from 0.0 to 1.0.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// M4A output is AAC-LC. Encoders accept common rates from 8000 to 48000
   /// Hz and one or two channels; on Windows the rate must be 44100 or 48000.
@@ -86,12 +102,14 @@ final class AudioDecoder {
     int? channels,
     FormatOptions? options,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     _validateFormatOptions(format, options);
     if (options case WavOptions(includeHeader: false)) {
       throw ArgumentError.value(options, 'options', 'includeHeader: false is only supported by convertToBytes');
     }
     _validateOutputParameters(format, sampleRate: sampleRate, channels: channels, options: options);
+    _throwIfCancelled(cancelToken);
     return AudioDecoderPlatform.instance.convertTo(
       inputPath,
       outputPath,
@@ -101,6 +119,7 @@ final class AudioDecoder {
       bitDepth: options is WavOptions ? options.bitDepth : null,
       bitRate: options is M4aOptions ? options.bitRate : null,
       onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 
@@ -110,7 +129,8 @@ final class AudioDecoder {
   /// its format (e.g., 'mp3', 'm4a').
   /// [sampleRate], [channels] and [options] work as in [convertTo]; with
   /// `WavOptions(includeHeader: false)` the result is raw interleaved PCM.
-  /// [onProgress] receives the progress from 0.0 to 1.0.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// [AudioFormat.m4a] is not available on web.
   ///
@@ -125,9 +145,11 @@ final class AudioDecoder {
     int? channels,
     FormatOptions? options,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     _validateFormatOptions(format, options);
     _validateOutputParameters(format, sampleRate: sampleRate, channels: channels, options: options);
+    _throwIfCancelled(cancelToken);
     return AudioDecoderPlatform.instance.convertToBytes(
       inputData,
       formatHint,
@@ -138,6 +160,7 @@ final class AudioDecoder {
       includeHeader: options is WavOptions ? options.includeHeader : true,
       bitRate: options is M4aOptions ? options.bitRate : null,
       onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 
@@ -170,11 +193,25 @@ final class AudioDecoder {
   ///
   /// [inputPath] is the absolute path to the source audio file.
   /// [outputPath] is the absolute path where the M4A file will be written.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// Returns the output path on success.
   /// Throws [AudioDecoderException] on failure.
-  static Future<String> convertToM4a(String inputPath, String outputPath) {
-    return AudioDecoderPlatform.instance.convertToM4a(inputPath, outputPath);
+  static Future<String> convertToM4a(
+    String inputPath,
+    String outputPath, {
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
+  }) async {
+    _throwIfCancelled(cancelToken);
+    return AudioDecoderPlatform.instance.convertTo(
+      inputPath,
+      outputPath,
+      format: AudioFormat.m4a,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
   }
 
   /// Returns metadata about the audio file at [path].
@@ -193,7 +230,8 @@ final class AudioDecoder {
   /// [start] and [end] define the time range to extract, with millisecond
   /// precision.
   ///
-  /// [onProgress] receives the progress from 0.0 to 1.0.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// Returns the output path on success.
   /// Throws [ArgumentError] if [start] is negative or [end] is not after [start].
@@ -204,9 +242,18 @@ final class AudioDecoder {
     required Duration start,
     required Duration end,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     _validateTrimRange(start, end);
-    return AudioDecoderPlatform.instance.trim(inputPath, outputPath, start, end, onProgress: onProgress);
+    _throwIfCancelled(cancelToken);
+    return AudioDecoderPlatform.instance.trim(
+      inputPath,
+      outputPath,
+      start,
+      end,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
   }
 
   /// Trims the audio file to the specified time range.
@@ -234,18 +281,33 @@ final class AudioDecoder {
   /// [WaveformNormalization.absolute] when you want to compare loudness across
   /// multiple tracks (a quiet recording will visibly look quieter).
   ///
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
+  ///
   /// Throws [AudioDecoderException] if the file cannot be decoded.
   static Future<List<double>> getWaveform(
     String path, {
     int numberOfSamples = 100,
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     _validateNumberOfSamples(numberOfSamples);
+    _throwIfCancelled(cancelToken);
     return AudioDecoderPlatform.instance.getWaveform(
       path,
       numberOfSamples,
       normalization: normalization,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
     );
+  }
+
+  /// Fails like a cancelled call when [cancelToken] is already cancelled.
+  static void _throwIfCancelled(AudioCancelToken? cancelToken) {
+    if (cancelToken?.isCancelled ?? false) {
+      throw const AudioDecoderException('Cancelled', code: AudioDecoderException.cancelledCode);
+    }
   }
 
   /// Validates [sampleRate], [channels], and [bitDepth] parameters
@@ -307,6 +369,8 @@ final class AudioDecoder {
   /// [bitDepth] optionally sets the output bit depth (e.g., 16, 24). Defaults to 16.
   /// [includeHeader] when true (default), returns a complete WAV file with the
   /// 44-byte RIFF/WAV header. When false, returns only raw interleaved PCM data.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// Returns the WAV file bytes (or raw PCM bytes if [includeHeader] is false).
   /// Throws [ArgumentError] if [sampleRate], [channels], or [bitDepth] is invalid.
@@ -318,15 +382,21 @@ final class AudioDecoder {
     int? channels,
     int? bitDepth,
     bool includeHeader = true,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     _validateWavParameters(sampleRate: sampleRate, channels: channels, bitDepth: bitDepth);
-    return AudioDecoderPlatform.instance.convertToWavBytes(
+    _throwIfCancelled(cancelToken);
+    return AudioDecoderPlatform.instance.convertToBytes(
       inputData,
       formatHint,
+      format: AudioFormat.wav,
       sampleRate: sampleRate,
       channels: channels,
       bitDepth: bitDepth,
       includeHeader: includeHeader,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 
@@ -334,11 +404,25 @@ final class AudioDecoder {
   ///
   /// [inputData] is the raw bytes of the source audio file.
   /// [formatHint] indicates the input format (e.g., 'mp3', 'wav', 'flac').
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// Returns the M4A file bytes.
   /// Throws [AudioDecoderException] on failure.
-  static Future<Uint8List> convertToM4aBytes(Uint8List inputData, {required String formatHint}) {
-    return AudioDecoderPlatform.instance.convertToM4aBytes(inputData, formatHint);
+  static Future<Uint8List> convertToM4aBytes(
+    Uint8List inputData, {
+    required String formatHint,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
+  }) async {
+    _throwIfCancelled(cancelToken);
+    return AudioDecoderPlatform.instance.convertToBytes(
+      inputData,
+      formatHint,
+      format: AudioFormat.m4a,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
   }
 
   /// Returns metadata about the audio data in [inputData].
@@ -358,7 +442,8 @@ final class AudioDecoder {
   /// precision.
   /// [outputFormat] determines the output encoding. [AudioFormat.m4a] is not
   /// available on web.
-  /// [onProgress] receives the progress from 0.0 to 1.0.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// Returns the trimmed audio bytes.
   /// Throws [ArgumentError] if [start] is negative or [end] is not after [start].
@@ -370,8 +455,10 @@ final class AudioDecoder {
     required Duration end,
     AudioFormat outputFormat = AudioFormat.wav,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     _validateTrimRange(start, end);
+    _throwIfCancelled(cancelToken);
     return AudioDecoderPlatform.instance.trimBytes(
       inputData,
       formatHint,
@@ -379,6 +466,7 @@ final class AudioDecoder {
       end,
       outputFormat: outputFormat,
       onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 
@@ -411,6 +499,8 @@ final class AudioDecoder {
   /// [normalization] controls how the amplitudes are scaled. See [getWaveform]
   /// for details on the available modes. Defaults to
   /// [WaveformNormalization.perFile].
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   ///
   /// Throws [AudioDecoderException] if the data cannot be decoded.
   static Future<List<double>> getWaveformBytes(
@@ -418,13 +508,18 @@ final class AudioDecoder {
     required String formatHint,
     int numberOfSamples = 100,
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     _validateNumberOfSamples(numberOfSamples);
+    _throwIfCancelled(cancelToken);
     return AudioDecoderPlatform.instance.getWaveformBytes(
       inputData,
       formatHint,
       numberOfSamples,
       normalization: normalization,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 

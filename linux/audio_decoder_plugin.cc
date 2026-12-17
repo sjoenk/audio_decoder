@@ -14,6 +14,8 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,8 +31,15 @@ static constexpr int64_t kMaxWavDataSize = 0xFFFFFFFFL - 36;
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Receives the progress of a decode, from 0.0 to 1.0.
+/// Receives the progress of a decode, from 0.0 to 1.0. It throws
+/// CancelledError when Dart cancelled the call, so it is also called when
+/// the progress is unknown.
 using ProgressFn = std::function<void(double)>;
+
+/// Thrown inside a call that Dart cancelled.
+struct CancelledError : std::runtime_error {
+    CancelledError() : std::runtime_error("Cancelled") {}
+};
 
 struct PcmInfo {
     uint32_t sampleRate;
@@ -191,10 +200,17 @@ static PcmInfo DecodeToPcmStream(
                     }
                     GstClockTime pts = GST_BUFFER_PTS(buffer);
                     GstClockTime dur = GST_BUFFER_DURATION(buffer);
+                    double fraction = 0;
                     if (rangeEndNs > rangeStartNs && GST_CLOCK_TIME_IS_VALID(pts)) {
                         gint64 doneNs = static_cast<gint64>(pts) - rangeStartNs;
                         if (GST_CLOCK_TIME_IS_VALID(dur)) doneNs += static_cast<gint64>(dur);
-                        onProgress(static_cast<double>(doneNs) / (rangeEndNs - rangeStartNs));
+                        fraction = static_cast<double>(doneNs) / (rangeEndNs - rangeStartNs);
+                    }
+                    try {
+                        onProgress(fraction);
+                    } catch (...) {
+                        gst_sample_unref(sample);
+                        throw;
                     }
                 }
             }
@@ -500,9 +516,11 @@ static std::string ConvertToWav(const std::string& inputPath,
 static constexpr double kM4aDecodeShare = 0.9;
 
 /// Encodes the WAV file at wavPath to AAC-LC in an M4A file at outputPath,
-/// and removes wavPath.
+/// and removes wavPath. onProgress, when set, is called about every 100 ms
+/// with the share of decoding, so a cancel also stops the encoder.
 static void EncodeWavToM4a(const std::string& wavPath,
-                           const std::string& outputPath, int bitRate) {
+                           const std::string& outputPath, int bitRate,
+                           const ProgressFn& onProgress = nullptr) {
     gchar* srcUri = g_filename_to_uri(wavPath.c_str(), nullptr, nullptr);
     std::string pipeDesc =
         std::string("uridecodebin uri=\"") + srcUri + "\" ! audioconvert ! "
@@ -523,8 +541,26 @@ static void EncodeWavToM4a(const std::string& wavPath,
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
 
     GstBus* bus = gst_element_get_bus(pipeline);
-    GstMessage* msg = gst_bus_timed_pop_filtered(bus, GST_CLOCK_TIME_NONE,
-        static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+    GstMessage* msg = nullptr;
+    while (true) {
+        msg = gst_bus_timed_pop_filtered(bus, 100 * GST_MSECOND,
+            static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+        if (msg || !onProgress) break;
+        try {
+            onProgress(kM4aDecodeShare);
+        } catch (...) {
+            gst_object_unref(bus);
+            gst_element_set_state(pipeline, GST_STATE_NULL);
+            gst_object_unref(pipeline);
+            std::remove(wavPath.c_str());
+            std::remove(outputPath.c_str());
+            throw;
+        }
+    }
+    if (!msg && !onProgress) {
+        msg = gst_bus_timed_pop_filtered(bus, GST_CLOCK_TIME_NONE,
+            static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+    }
 
     bool success = true;
     std::string errMsg;
@@ -570,7 +606,7 @@ static std::string ConvertToM4a(const std::string& inputPath,
         std::remove(tempWav.c_str());
         throw;
     }
-    EncodeWavToM4a(tempWav, outputPath, bitRate);
+    EncodeWavToM4a(tempWav, outputPath, bitRate, onProgress);
     return outputPath;
 }
 
@@ -694,7 +730,7 @@ static std::string TrimAudio(const std::string& inputPath,
             std::remove(tempWav.c_str());
             throw;
         }
-        EncodeWavToM4a(tempWav, outputPath, 128000);
+        EncodeWavToM4a(tempWav, outputPath, 128000, onProgress);
     } else {
         StreamPcmToWav(inputPath, outputPath, startMs, endMs, -1, -1, -1, onProgress);
     }
@@ -703,7 +739,8 @@ static std::string TrimAudio(const std::string& inputPath,
 }
 
 static FlValue* GetWaveform(const std::string& path, int numberOfSamples,
-                            const std::string& normalization = "perFile") {
+                            const std::string& normalization = "perFile",
+                            const ProgressFn& onProgress = nullptr) {
     // Fail fast on an invalid normalization mode before doing the expensive
     // decode + RMS work below.
     if (normalization != "perFile" && normalization != "absolute") {
@@ -716,7 +753,7 @@ static FlValue* GetWaveform(const std::string& path, int numberOfSamples,
     WaveformAccumulator accumulator(numberOfSamples);
     DecodeToPcmStream(path, [&](const uint8_t* data, size_t size) {
         accumulator.AddPcm(data, size);
-    });
+    }, -1, -1, -1, -1, -1, onProgress);
 
     FlValue* list = fl_value_new_list();
     for (double value : accumulator.Build(normalization)) {
@@ -773,14 +810,30 @@ static gboolean send_progress_on_main_thread(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+/// Ids of calls that Dart asked to cancel and that have not stopped yet.
+static std::mutex gCancelMutex;
+static std::set<int64_t> gCancelledIds;
+
+/// Whether Dart cancelled the call with id; forgets the id.
+static bool TakeCancel(int64_t id) {
+    std::lock_guard<std::mutex> lock(gCancelMutex);
+    return gCancelledIds.erase(id) > 0;
+}
+
 /// Progress callback for the call with the "progressId" argument in args,
-/// reporting at most once per percent; nullptr without an id.
+/// reporting at most once per percent and throwing CancelledError once Dart
+/// cancelled the call; nullptr without an id.
 static ProgressFn ProgressOf(FlValue* args) {
     FlValue* idVal = fl_value_lookup_string(args, "progressId");
     if (!idVal || fl_value_get_type(idVal) != FL_VALUE_TYPE_INT) return nullptr;
     int64_t id = fl_value_get_int(idVal);
     auto lastPercent = std::make_shared<int>(-1);
-    return [id, lastPercent](double fraction) {
+    auto cancelled = std::make_shared<bool>(false);
+    return [id, lastPercent, cancelled](double fraction) {
+        if (*cancelled || TakeCancel(id)) {
+            *cancelled = true;
+            throw CancelledError();
+        }
         int percent = static_cast<int>(std::clamp(fraction, 0.0, 1.0) * 100);
         if (percent <= *lastPercent) return;
         *lastPercent = percent;
@@ -833,6 +886,19 @@ static void send_success(FlMethodCall* method_call, FlValue* result) {
 }
 
 static void send_error(FlMethodCall* method_call, const char* code,
+                       const char* message);
+
+/// Answers a failed call with code, or with CANCELLED when it was cancelled.
+static void send_failure(FlMethodCall* method_call, const std::exception& e,
+                         const char* code) {
+    if (dynamic_cast<const CancelledError*>(&e)) {
+        send_error(method_call, "CANCELLED", "Cancelled");
+    } else {
+        send_error(method_call, code, e.what());
+    }
+}
+
+static void send_error(FlMethodCall* method_call, const char* code,
                        const char* message) {
     send_response(method_call,
                   FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr)));
@@ -864,8 +930,19 @@ static void handle_method_call(AudioDecoderPlugin* self,
     const gchar* method = fl_method_call_get_name(method_call);
     FlValue* args = fl_method_call_get_args(method_call);
 
+    // ---- cancel ----
+    if (strcmp(method, "cancel") == 0) {
+        if (fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+            FlValue* idVal = fl_value_lookup_string(args, "progressId");
+            if (idVal && fl_value_get_type(idVal) == FL_VALUE_TYPE_INT) {
+                std::lock_guard<std::mutex> lock(gCancelMutex);
+                gCancelledIds.insert(fl_value_get_int(idVal));
+            }
+        }
+        send_success(method_call, nullptr);
+
     // ---- convertToWav ----
-    if (strcmp(method, "convertToWav") == 0) {
+    } else if (strcmp(method, "convertToWav") == 0) {
         if (fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
             send_error(method_call, "INVALID_ARGUMENTS", "Arguments map is required");
             return;
@@ -899,7 +976,7 @@ static void handle_method_call(AudioDecoderPlugin* self,
                 g_autoptr(FlValue) val = fl_value_new_string(result.c_str());
                 send_success(method_call, val);
             } catch (const std::exception& e) {
-                send_error(method_call, "CONVERSION_ERROR", e.what());
+                send_failure(method_call, e, "CONVERSION_ERROR");
             }
             g_object_unref(method_call);
         }).detach();
@@ -929,7 +1006,7 @@ static void handle_method_call(AudioDecoderPlugin* self,
                 g_autoptr(FlValue) val = fl_value_new_string(result.c_str());
                 send_success(method_call, val);
             } catch (const std::exception& e) {
-                send_error(method_call, "CONVERSION_ERROR", e.what());
+                send_failure(method_call, e, "CONVERSION_ERROR");
             }
             g_object_unref(method_call);
         }).detach();
@@ -987,7 +1064,7 @@ static void handle_method_call(AudioDecoderPlugin* self,
                 g_autoptr(FlValue) val = fl_value_new_string(result.c_str());
                 send_success(method_call, val);
             } catch (const std::exception& e) {
-                send_error(method_call, "TRIM_ERROR", e.what());
+                send_failure(method_call, e, "TRIM_ERROR");
             }
             g_object_unref(method_call);
         }).detach();
@@ -1013,13 +1090,14 @@ static void handle_method_call(AudioDecoderPlugin* self,
             normalization = fl_value_get_string(normVal);
         }
 
+        ProgressFn onProgress = ProgressOf(args);
         g_object_ref(method_call);
-        std::thread([method_call, path, numberOfSamples, normalization]() {
+        std::thread([method_call, path, numberOfSamples, normalization, onProgress]() {
             try {
-                g_autoptr(FlValue) waveform = GetWaveform(path, numberOfSamples, normalization);
+                g_autoptr(FlValue) waveform = GetWaveform(path, numberOfSamples, normalization, onProgress);
                 send_success(method_call, waveform);
             } catch (const std::exception& e) {
-                send_error(method_call, "WAVEFORM_ERROR", e.what());
+                send_failure(method_call, e, "WAVEFORM_ERROR");
             }
             g_object_unref(method_call);
         }).detach();
@@ -1081,7 +1159,7 @@ static void handle_method_call(AudioDecoderPlugin* self,
                     throw;
                 }
             } catch (const std::exception& e) {
-                send_error(method_call, "CONVERSION_ERROR", e.what());
+                send_failure(method_call, e, "CONVERSION_ERROR");
             }
             g_object_unref(method_call);
         }).detach();
@@ -1124,7 +1202,7 @@ static void handle_method_call(AudioDecoderPlugin* self,
                     throw;
                 }
             } catch (const std::exception& e) {
-                send_error(method_call, "CONVERSION_ERROR", e.what());
+                send_failure(method_call, e, "CONVERSION_ERROR");
             }
             g_object_unref(method_call);
         }).detach();
@@ -1212,7 +1290,7 @@ static void handle_method_call(AudioDecoderPlugin* self,
                     throw;
                 }
             } catch (const std::exception& e) {
-                send_error(method_call, "TRIM_ERROR", e.what());
+                send_failure(method_call, e, "TRIM_ERROR");
             }
             g_object_unref(method_call);
         }).detach();
@@ -1242,14 +1320,15 @@ static void handle_method_call(AudioDecoderPlugin* self,
             normalization = fl_value_get_string(normVal);
         }
 
+        ProgressFn onProgress = ProgressOf(args);
         g_object_ref(method_call);
         std::thread([method_call, inputData = std::move(inputData), formatHint,
-                     numberOfSamples, normalization]() {
+                     numberOfSamples, normalization, onProgress]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 try {
                     g_autoptr(FlValue) waveform =
-                        GetWaveform(tempInput, numberOfSamples, normalization);
+                        GetWaveform(tempInput, numberOfSamples, normalization, onProgress);
                     std::remove(tempInput.c_str());
                     send_success(method_call, waveform);
                 } catch (...) {
@@ -1257,7 +1336,7 @@ static void handle_method_call(AudioDecoderPlugin* self,
                     throw;
                 }
             } catch (const std::exception& e) {
-                send_error(method_call, "WAVEFORM_ERROR", e.what());
+                send_failure(method_call, e, "WAVEFORM_ERROR");
             }
             g_object_unref(method_call);
         }).detach();

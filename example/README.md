@@ -13,9 +13,10 @@ flutter run
 ## What's included
 
 The app exposes every public method of the plugin behind tappable
-buttons, grouped into sections: convert, audio info, trim, waveform
-extraction (perFile and absolute normalization), and the in-memory
-bytes API.
+buttons, grouped into sections: convert, progress and cancel (a
+three-minute recording converted to M4A with `convertTo`, with a Cancel
+button), audio info, trim, waveform extraction (perFile and absolute
+normalization), and the in-memory bytes API.
 
 Three bundled test assets (1-second 440 Hz sine tone) are used to
 exercise the different code paths:

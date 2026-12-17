@@ -1,3 +1,28 @@
+## 0.9.3
+
+Nothing breaks for apps in this release. Platform implementations that extend `AudioDecoderPlatform` need a small change; see below.
+
+**New**
+
+* **Cancel a running call.** Every conversion, trim and waveform method takes a `cancelToken`. Calling `AudioCancelToken.cancel()` stops the call, which then fails with an `AudioDecoderException` whose `isCancelled` is true (code `CANCELLED`), and removes a file it was writing. A token that is already cancelled fails the call before it starts. On web the browser cannot stop decoding, so the call fails once decoding is done.
+* **Progress for every long-running method.** `getWaveform`, `getWaveformBytes`, `convertToWav`, `convertToM4a`, `convertToWavBytes` and `convertToM4aBytes` take an `onProgress` callback too, like `convertTo`, `trim` and their bytes versions since 0.9.2.
+
+**Improvements**
+
+* iOS and macOS: the Swift package depends on Flutter's `FlutterFramework` package, as Flutter 3.41 and later expect, so Flutter no longer warns about it and the plugin builds after the Flutter framework.
+* Linux: a cancel also stops the AAC encoder of an M4A conversion.
+* The example app has a "Progress & cancel" section: three minutes of audio converted to M4A with `convertTo`, with the progress and a Cancel button.
+* The README and API documentation cover progress, cancelling and the format settings.
+
+**For platform implementations**
+
+If you do not extend `AudioDecoderPlatform` yourself, nothing here affects you.
+
+* `getWaveform` and `getWaveformBytes` take `onProgress` and `cancelToken`, and `convertTo`, `convertToBytes`, `trim` and `trimBytes` take `cancelToken`. An override has to add these named parameters.
+* `AudioDecoder.convertToWav`, `convertToM4a` and their bytes versions now call `convertTo` and `convertToBytes`, whose default implementations still call the old methods.
+* Native code gets a `cancel` call with the `progressId` of the call to stop, and answers a stopped call with the error code `CANCELLED`.
+* 1.0.0 will also remove `trimAudio` and `trimAudioBytes` from `AudioDecoderPlatform`. Override `trim` and `trimBytes` instead.
+
 ## 0.9.2
 
 Nothing breaks in this release. A few names are deprecated and will be removed in 1.0.0; see **Coming in 1.0.0** below.
