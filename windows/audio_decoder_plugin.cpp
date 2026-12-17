@@ -53,9 +53,33 @@ static std::string WideToUtf8(const std::wstring& wide) {
     return utf8;
 }
 
+/// Whether the Media Foundation DLLs this plugin calls into are installed.
+/// They are missing on Windows "N" editions without the Media Feature Pack.
+/// The plugin delay-loads them (see CMakeLists.txt), so the app still starts
+/// there, and every call checks this first: calling into a DLL that is not
+/// installed would otherwise end the process.
+static bool IsMediaFoundationInstalled() {
+    static const bool installed = [] {
+        for (const wchar_t* dll : {L"mfplat.dll", L"mfreadwrite.dll"}) {
+            HMODULE module = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (!module) return false;
+            FreeLibrary(module);
+        }
+        return true;
+    }();
+    return installed;
+}
+
 class MFSession {
 public:
     MFSession() : initialized_(false) {
+        if (!IsMediaFoundationInstalled()) {
+            throw std::runtime_error(
+                "Media Foundation is not installed on this PC. On Windows N "
+                "editions, install the Media Feature Pack (Settings > Apps > "
+                "Optional features > Add a feature > Media Feature Pack) and "
+                "restart.");
+        }
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(hr) || hr == S_FALSE) {
             hr = MFStartup(MF_VERSION);
