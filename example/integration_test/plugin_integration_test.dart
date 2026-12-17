@@ -327,8 +327,8 @@ void main() {
       await AudioDecoder.trimAudio(
         inputPath,
         trimmedPath,
-        const Duration(milliseconds: 200),
-        const Duration(milliseconds: 800),
+        start: const Duration(milliseconds: 200),
+        end: const Duration(milliseconds: 800),
       );
 
       final trimmedFile = File(trimmedPath);
@@ -600,7 +600,7 @@ void main() {
   // ── 8. Error handling ───────────────────────────────────────────────
 
   group('Error handling', () {
-    testWidgets('non-existent file path throws AudioConversionException', (
+    testWidgets('non-existent file path throws AudioDecoderException', (
       WidgetTester tester,
     ) async {
       final bogusPath = '${Directory.systemTemp.path}/does_not_exist.mp3';
@@ -608,18 +608,18 @@ void main() {
 
       await expectLater(
         AudioDecoder.convertToWav(bogusPath, outputPath),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 
-    testWidgets('invalid/corrupt bytes throw AudioConversionException', (
+    testWidgets('invalid/corrupt bytes throw AudioDecoderException', (
       WidgetTester tester,
     ) async {
       final garbage = Uint8List.fromList(List.filled(256, 0xFF));
 
       await expectLater(
         AudioDecoder.convertToWavBytes(garbage, formatHint: 'mp3'),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 
@@ -630,7 +630,7 @@ void main() {
 
       await expectLater(
         AudioDecoder.getAudioInfo(bogusPath),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
   });

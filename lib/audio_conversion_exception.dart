@@ -1,18 +1,8 @@
-/// Exception thrown when an audio conversion or analysis operation fails.
+import 'audio_decoder_exception.dart';
+
+/// The name [AudioDecoderException] had before 1.0.0.
 ///
-/// Contains a human-readable [message] and optional [details] from the
-/// native platform.
-final class AudioConversionException implements Exception {
-  /// A human-readable description of the error.
-  final String message;
-
-  /// Optional platform-specific details about the failure.
-  final String? details;
-
-  /// Creates an [AudioConversionException] with the given [message] and
-  /// optional [details].
-  AudioConversionException(this.message, {this.details});
-
-  @override
-  String toString() => 'AudioConversionException: $message${details != null ? ' ($details)' : ''}';
-}
+/// `on AudioConversionException catch (e)` keeps working, because both names
+/// refer to the same class.
+@Deprecated('Use AudioDecoderException instead. This alias will be removed in 2.0.0.')
+typedef AudioConversionException = AudioDecoderException;

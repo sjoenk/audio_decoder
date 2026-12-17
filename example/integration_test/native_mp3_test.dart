@@ -233,8 +233,8 @@ void main() {
         await AudioDecoder.trimAudio(
           input,
           out,
-          const Duration(milliseconds: 1000),
-          const Duration(milliseconds: 3500),
+          start: const Duration(milliseconds: 1000),
+          end: const Duration(milliseconds: 3500),
         );
         final wav = await File(out).readAsBytes();
         validateWavHeader(wav);

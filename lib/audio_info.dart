@@ -27,6 +27,18 @@ final class AudioInfo {
   });
 
   @override
+  bool operator ==(Object other) =>
+      other is AudioInfo &&
+      other.duration == duration &&
+      other.sampleRate == sampleRate &&
+      other.channels == channels &&
+      other.bitRate == bitRate &&
+      other.format == format;
+
+  @override
+  int get hashCode => Object.hash(duration, sampleRate, channels, bitRate, format);
+
+  @override
   String toString() =>
       'AudioInfo(duration: $duration, sampleRate: $sampleRate, '
       'channels: $channels, bitRate: $bitRate, format: $format)';

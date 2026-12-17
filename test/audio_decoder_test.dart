@@ -48,10 +48,10 @@ final class MockAudioDecoderPlatform extends AudioDecoderPlatform with MockPlatf
     int? sampleRate,
     int? channels,
     int? bitDepth,
-    bool? includeHeader,
+    bool includeHeader = true,
   }) => Future.value(
     Uint8List.fromList(
-      (includeHeader == false) ? [0x00, 0x01] : [0x52, 0x49, 0x46, 0x46],
+      (!includeHeader) ? [0x00, 0x01] : [0x52, 0x49, 0x46, 0x46],
     ),
   );
 
@@ -76,8 +76,13 @@ final class MockAudioDecoderPlatform extends AudioDecoderPlatform with MockPlatf
     String formatHint,
     Duration start,
     Duration end, {
-    String outputFormat = 'wav',
-  }) => Future.value(Uint8List.fromList([0x52, 0x49, 0x46, 0x46]));
+    AudioFormat outputFormat = AudioFormat.wav,
+  }) {
+    lastOutputFormat = outputFormat;
+    return Future.value(Uint8List.fromList([0x52, 0x49, 0x46, 0x46]));
+  }
+
+  AudioFormat? lastOutputFormat;
 
   @override
   Future<List<double>> getWaveformBytes(
@@ -138,8 +143,8 @@ void main() {
       await AudioDecoder.trimAudio(
         '/input/test.mp3',
         '/output/trimmed.wav',
-        const Duration(seconds: 1),
-        const Duration(seconds: 3),
+        start: const Duration(seconds: 1),
+        end: const Duration(seconds: 3),
       ),
       '/output/trimmed.wav',
     );
@@ -153,6 +158,27 @@ void main() {
     expect(waveform.length, 50);
     expect(waveform.first, 0.5);
     expect(fakePlatform.lastNormalization, WaveformNormalization.perFile);
+  });
+
+  test('AudioFormat wireValue is the contract with native side', () {
+    expect(AudioFormat.wav.wireValue, 'wav');
+    expect(AudioFormat.m4a.wireValue, 'm4a');
+  });
+
+  test('AudioInfo has value equality', () {
+    const a = AudioInfo(duration: Duration(seconds: 1), sampleRate: 44100, channels: 2, bitRate: 1, format: 'mp3');
+    const b = AudioInfo(duration: Duration(seconds: 1), sampleRate: 44100, channels: 2, bitRate: 1, format: 'mp3');
+    const c = AudioInfo(duration: Duration(seconds: 1), sampleRate: 48000, channels: 2, bitRate: 1, format: 'mp3');
+    expect(a == b, isTrue);
+    expect(a.hashCode, b.hashCode);
+    expect(a == c, isFalse);
+  });
+
+  test('AudioConversionException is a deprecated alias of AudioDecoderException', () {
+    // ignore: deprecated_member_use_from_same_package
+    const AudioDecoderException e = AudioConversionException('x', code: 'C');
+    expect(e, isA<AudioDecoderException>());
+    expect(e.toString(), 'AudioDecoderException [C]: x');
   });
 
   test('WaveformNormalization wireValue is the contract with native side', () {
@@ -251,6 +277,18 @@ void main() {
         end: const Duration(seconds: 2),
       );
       expect(result, isNotEmpty);
+      expect(fakePlatform.lastOutputFormat, AudioFormat.wav);
+    });
+
+    test('trimAudioBytes forwards outputFormat to platform', () async {
+      await AudioDecoder.trimAudioBytes(
+        Uint8List.fromList([1, 2, 3]),
+        formatHint: 'mp3',
+        start: Duration.zero,
+        end: const Duration(seconds: 2),
+        outputFormat: AudioFormat.m4a,
+      );
+      expect(fakePlatform.lastOutputFormat, AudioFormat.m4a);
     });
 
     test('getWaveformBytes delegates to platform', () async {
@@ -283,6 +321,52 @@ void main() {
     setUp(() {
       fakePlatform = MockAudioDecoderPlatform();
       AudioDecoderPlatform.instance = fakePlatform;
+    });
+
+    test('invalid arguments are reported through the Future', () {
+      // Calling without await must not throw synchronously.
+      final future = AudioDecoder.convertToWav('/in.mp3', '/out.wav', sampleRate: 0);
+      expect(future, throwsArgumentError);
+    });
+
+    test('trimAudio rejects a negative start', () {
+      expect(
+        AudioDecoder.trimAudio('/in.mp3', '/out.wav', start: const Duration(milliseconds: -1), end: Duration.zero),
+        throwsArgumentError,
+      );
+    });
+
+    test('trimAudio rejects an end that is not after start', () {
+      expect(
+        AudioDecoder.trimAudio(
+          '/in.mp3',
+          '/out.wav',
+          start: const Duration(seconds: 2),
+          end: const Duration(seconds: 2),
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        AudioDecoder.trimAudio(
+          '/in.mp3',
+          '/out.wav',
+          start: const Duration(seconds: 2),
+          end: const Duration(seconds: 1),
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('trimAudioBytes rejects an end that is not after start', () {
+      expect(
+        AudioDecoder.trimAudioBytes(
+          Uint8List(1),
+          formatHint: 'mp3',
+          start: const Duration(seconds: 3),
+          end: const Duration(seconds: 1),
+        ),
+        throwsArgumentError,
+      );
     });
 
     test('getWaveform rejects zero numberOfSamples', () {

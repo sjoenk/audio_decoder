@@ -5,7 +5,8 @@ import 'dart:typed_data';
 import 'package:flutter_web_plugins/flutter_web_plugins.dart';
 import 'package:web/web.dart' as web;
 
-import 'audio_conversion_exception.dart';
+import 'audio_decoder_exception.dart';
+import 'audio_format.dart';
 import 'audio_decoder_platform_interface.dart';
 import 'audio_info.dart';
 import 'waveform_normalization.dart';
@@ -29,7 +30,13 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
   // --- File-based methods (not supported on web) ---
 
   @override
-  Future<String> convertToWav(String inputPath, String outputPath, {int? sampleRate, int? channels, int? bitDepth}) async {
+  Future<String> convertToWav(
+    String inputPath,
+    String outputPath, {
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+  }) async {
     throw UnsupportedError('File-based operations are not supported on web. Use convertToWavBytes instead.');
   }
 
@@ -66,8 +73,8 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
       final copy = Uint8List.fromList(inputData);
       return await context.decodeAudioData(copy.buffer.toJS).toDart;
     } catch (e) {
-      if (e is AudioConversionException) rethrow;
-      throw AudioConversionException('Failed to decode audio data: $e');
+      if (e is AudioDecoderException) rethrow;
+      throw AudioDecoderException('Failed to decode audio data: $e');
     } finally {
       context.close();
     }
@@ -198,7 +205,7 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     int? sampleRate,
     int? channels,
     int? bitDepth,
-    bool? includeHeader,
+    bool includeHeader = true,
   }) async {
     try {
       var buffer = await _decodeAudioData(inputData);
@@ -209,11 +216,11 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
         buffer,
         targetChannels: channels,
         targetBitDepth: bitDepth,
-        includeHeader: includeHeader ?? true,
+        includeHeader: includeHeader,
       );
     } catch (e) {
-      if (e is AudioConversionException) rethrow;
-      throw AudioConversionException('WAV conversion failed: $e');
+      if (e is AudioDecoderException) rethrow;
+      throw AudioDecoderException('WAV conversion failed: $e');
     }
   }
 
@@ -234,7 +241,7 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
 
   @override
   Future<Uint8List> convertToM4aBytes(Uint8List inputData, String formatHint) async {
-    throw AudioConversionException(
+    throw AudioDecoderException(
       'M4A encoding is not supported on web',
       details: 'Browsers do not provide a reliable AAC/M4A encoding API. Use convertToWavBytes instead.',
     );
@@ -256,8 +263,8 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
         format: formatHint,
       );
     } catch (e) {
-      if (e is AudioConversionException) rethrow;
-      throw AudioConversionException('Failed to get audio info: $e');
+      if (e is AudioDecoderException) rethrow;
+      throw AudioDecoderException('Failed to get audio info: $e');
     }
   }
 
@@ -267,12 +274,12 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     String formatHint,
     Duration start,
     Duration end, {
-    String outputFormat = 'wav',
+    AudioFormat outputFormat = AudioFormat.wav,
   }) async {
-    if (outputFormat == 'm4a') {
-      throw AudioConversionException(
+    if (outputFormat == AudioFormat.m4a) {
+      throw AudioDecoderException(
         'M4A encoding is not supported on web',
-        details: 'Use outputFormat: "wav" instead.',
+        details: 'Use outputFormat: AudioFormat.wav instead.',
       );
     }
     try {
@@ -282,8 +289,8 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
       final endSample = min((end.inMilliseconds * sampleRate / 1000).round(), buffer.length);
       return _encodeWav(buffer, startSample: startSample, endSample: endSample);
     } catch (e) {
-      if (e is AudioConversionException) rethrow;
-      throw AudioConversionException('Trim failed: $e');
+      if (e is AudioDecoderException) rethrow;
+      throw AudioDecoderException('Trim failed: $e');
     }
   }
 
@@ -339,8 +346,8 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
 
       return result;
     } catch (e) {
-      if (e is AudioConversionException) rethrow;
-      throw AudioConversionException('Waveform extraction failed: $e');
+      if (e is AudioDecoderException) rethrow;
+      throw AudioDecoderException('Waveform extraction failed: $e');
     }
   }
 }
