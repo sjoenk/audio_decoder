@@ -65,8 +65,25 @@ target_compile_options(${PLUGIN_NAME} PRIVATE ${GSTREAMER_CFLAGS_OTHER})
 # by libstdc++ then ends in std::terminate. Linking the C++ runtime and the
 # unwinder statically, with their symbols kept local, makes the plugin's
 # exceptions use its own copy regardless of what the engine exports.
-target_link_options(${PLUGIN_NAME} PRIVATE
-  -static-libstdc++ -static-libgcc "-Wl,--exclude-libs,ALL")
+#
+# Not every distribution installs the static C++ runtime with the compiler
+# (Fedora has it in libstdc++-static), so link it statically only where it
+# links; elsewhere the plugin builds as in 0.8.1.
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_LINK_OPTIONS -static-libstdc++ -static-libgcc)
+check_cxx_source_compiles(
+  "#include <stdexcept>\nint main() { try { throw std::runtime_error(\"x\"); } catch (...) {} return 0; }"
+  AUDIO_DECODER_HAVE_STATIC_LIBSTDCXX)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+if(AUDIO_DECODER_HAVE_STATIC_LIBSTDCXX)
+  target_link_options(${PLUGIN_NAME} PRIVATE
+    -static-libstdc++ -static-libgcc "-Wl,--exclude-libs,ALL")
+else()
+  message(WARNING "audio_decoder: the static C++ runtime (libstdc++.a) is "
+    "not installed, so the plugin links it dynamically. With Flutter 3.50 "
+    "and later its errors may then abort the app; install the static "
+    "runtime (libstdc++-static on Fedora) to avoid that.")
+endif()
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 set(audio_decoder_bundled_libraries
