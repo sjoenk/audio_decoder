@@ -14,10 +14,16 @@ let package = Package(
     targets: [
         .target(
             name: "audio_decoder",
-            dependencies: [],
+            dependencies: ["audio_decoder_native"],
             resources: [
                 .process("PrivacyInfo.xcprivacy")
             ]
+        ),
+        // MP3 decoding (dr_mp3) and PCM conversion in C, shared in spirit
+        // with the Android plugin's android/src/main/cpp.
+        .target(
+            name: "audio_decoder_native",
+            dependencies: []
         )
     ]
 )

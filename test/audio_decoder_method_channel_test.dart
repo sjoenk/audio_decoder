@@ -359,4 +359,21 @@ void main() {
       expect(result, wavBytes);
     });
   });
+
+  test('an unexpected reply fails with AudioConversionException, not TypeError', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      MethodCall methodCall,
+    ) async {
+      return {'durationMs': 'not a number'};
+    });
+
+    await expectLater(
+      platform.getAudioInfo('/input/test.mp3'),
+      throwsA(isA<AudioConversionException>()),
+    );
+    await expectLater(
+      platform.convertToWav('/input/test.mp3', '/output/test.wav'),
+      throwsA(isA<AudioConversionException>()),
+    );
+  });
 }

@@ -8,6 +8,11 @@ import 'package:audio_decoder/audio_decoder.dart';
 
 import 'test_helpers.dart';
 
+/// Length of the generated input for the long-file regression test (#49).
+/// Raise it with `--dart-define=AUDIO_DECODER_LONG_TEST_MINUTES=45` to push a
+/// device past the heap limit the old implementation ran into.
+const longTestMinutes = int.fromEnvironment('AUDIO_DECODER_LONG_TEST_MINUTES', defaultValue: 3);
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -16,7 +21,16 @@ void main() {
   late Directory tempDir;
 
   setUpAll(() {
-    tempDir = Directory.systemTemp.createTempSync('audio_decoder_test_');
+    if (Platform.isAndroid) {
+      // On Android `systemTemp` is the app's code_cache directory. Android
+      // clears cache directories (code_cache included) after a fresh install
+      // and whenever storage runs low, which makes files — and even the
+      // directory itself — disappear halfway through a run. The app's files
+      // directory is never cleared by the platform.
+      tempDir = Directory('${Directory.systemTemp.parent.path}/files/audio_decoder_test')..createSync(recursive: true);
+    } else {
+      tempDir = Directory.systemTemp.createTempSync('audio_decoder_test_');
+    }
   });
 
   tearDownAll(() {
@@ -218,6 +232,50 @@ void main() {
       final size = await outputFile.length();
       expect(size, greaterThan(0));
     });
+
+    testWidgets(
+      'long file converts without exhausting memory (regression #49)',
+      (
+        WidgetTester tester,
+      ) async {
+        // The decoder used to collect every PCM chunk before encoding started,
+        // so peak memory grew with the audio duration: three hours of 44.1 kHz
+        // stereo decodes to ~1.9 GB of PCM, well past the Android per-app heap
+        // limit. Decoding and encoding now run interleaved.
+        //
+        // The default of three minutes (~16 MB of PCM, thousands of chunks)
+        // keeps the suite fast and covers that a long chunk sequence streams
+        // through end to end, but it is small enough that the old
+        // buffer-everything implementation would pass it too. To actually
+        // reproduce the reported crash, raise the duration past the device's
+        // heap limit:
+        //
+        //   flutter test integration_test/plugin_integration_test.dart \
+        //     --dart-define=AUDIO_DECODER_LONG_TEST_MINUTES=45
+        //
+        // Expect that run to take roughly as long as the audio itself when the
+        // device falls back to a software codec.
+        final inputPath = '${tempDir.path}/long_tone_m4a_input.wav';
+        await writePcmWavFile(path: inputPath, frameCount: 44100 * 60 * longTestMinutes);
+        final outputPath = tempOutputPath('long_wav_to_m4a', 'm4a');
+
+        final result = await AudioDecoder.convertToM4a(inputPath, outputPath);
+
+        final outputFile = File(result);
+        expect(await outputFile.exists(), isTrue);
+        expect(await outputFile.length(), greaterThan(0));
+
+        final info = await AudioDecoder.getAudioInfo(result);
+        expect(
+          info.duration.inSeconds,
+          greaterThanOrEqualTo(longTestMinutes * 60 - 5),
+          reason: 'Encoded output should cover the full input duration',
+        );
+
+        await File(inputPath).delete();
+      },
+      timeout: Timeout(Duration(minutes: 5 + longTestMinutes * 3)),
+    );
   });
 
   // ── 4. getAudioInfo ─────────────────────────────────────────────────
@@ -317,6 +375,31 @@ void main() {
           lessThanOrEqualTo(1.0),
           reason: 'Waveform sample should be <= 1.0',
         );
+      }
+    });
+
+
+    testWidgets('long file does not overflow window offsets (regression #45)', (
+      WidgetTester tester,
+    ) async {
+      // A multi-minute file decodes to millions of PCM samples. With 32-bit
+      // window arithmetic the offset `i * totalSamples` exceeds Int.MAX_VALUE
+      // and wraps to a negative index, crashing on Android with an
+      // IndexOutOfBoundsException. 3M mono frames is enough to push the last
+      // windows past the 32-bit limit (999 * 3_000_000 ≈ 3.0e9 > 2.15e9).
+      final inputPath = '${tempDir.path}/long_tone.wav';
+      await File(inputPath).writeAsBytes(buildPcmWav(frameCount: 3000000));
+
+      const sampleCount = 1000;
+      final waveform = await AudioDecoder.getWaveform(
+        inputPath,
+        numberOfSamples: sampleCount,
+      );
+
+      expect(waveform.length, sampleCount);
+      for (final sample in waveform) {
+        expect(sample, greaterThanOrEqualTo(0.0));
+        expect(sample, lessThanOrEqualTo(1.0));
       }
     });
   });
@@ -441,6 +524,7 @@ void main() {
         expect(sample, lessThanOrEqualTo(1.0));
       }
     });
+
   });
 
   // ── 8. Error handling ───────────────────────────────────────────────
