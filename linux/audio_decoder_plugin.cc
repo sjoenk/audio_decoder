@@ -35,13 +35,6 @@ struct PcmInfo {
     uint32_t bitsPerSample;
 };
 
-struct PcmResult {
-    std::vector<uint8_t> data;
-    uint32_t sampleRate;
-    uint32_t channels;
-    uint32_t bitsPerSample;
-};
-
 static PcmInfo DecodeToPcmStream(
         const std::string& inputPath,
         const std::function<void(const uint8_t*, size_t)>& onChunk,
@@ -114,11 +107,34 @@ static PcmInfo DecodeToPcmStream(
         gst_object_unref(pipeline);
     };
 
+    // gst_app_sink_pull_sample() blocks until a sample or EOS arrives, and
+    // a pipeline that fails (missing file, no decoder, corrupt data) posts an
+    // ERROR on the bus but never sends EOS, so a blocking pull would hang the
+    // call forever. Pull with a timeout and check the bus in between.
+    GstBus* bus = gst_element_get_bus(pipeline);
+    auto throwIfError = [&]() {
+        GstMessage* msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+        if (!msg) return;
+        GError* err = nullptr;
+        gchar* debug = nullptr;
+        gst_message_parse_error(msg, &err, &debug);
+        std::string message = err ? err->message : "Unknown GStreamer error";
+        if (err) g_error_free(err);
+        g_free(debug);
+        gst_message_unref(msg);
+        throw std::runtime_error("Decoding failed: " + message);
+    };
+
     bool gotCaps = false;
     try {
         while (true) {
-            GstSample* sample = gst_app_sink_pull_sample(GST_APP_SINK(sink));
-            if (!sample) break;
+            GstSample* sample = gst_app_sink_try_pull_sample(
+                GST_APP_SINK(sink), 100 * GST_MSECOND);
+            if (!sample) {
+                throwIfError();
+                if (gst_app_sink_is_eos(GST_APP_SINK(sink))) break;
+                continue;
+            }
 
             if (!gotCaps) {
                 GstCaps* caps = gst_sample_get_caps(sample);
@@ -160,29 +176,168 @@ static PcmInfo DecodeToPcmStream(
             gst_sample_unref(sample);
         }
     } catch (...) {
+        gst_object_unref(bus);
         cleanup();
         throw;
     }
 
+    gst_object_unref(bus);
     cleanup();
     return info;
 }
 
-static PcmResult DecodeToPcm(const std::string& inputPath,
-                              int64_t startMs = -1, int64_t endMs = -1,
-                              int targetSampleRate = -1, int targetChannels = -1,
-                              int targetBitDepth = -1) {
-    PcmResult result{};
-    auto info = DecodeToPcmStream(inputPath,
-        [&](const uint8_t* data, size_t size) {
-            result.data.insert(result.data.end(), data, data + size);
-        },
-        startMs, endMs, targetSampleRate, targetChannels, targetBitDepth);
-    result.sampleRate = info.sampleRate;
-    result.channels = info.channels;
-    result.bitsPerSample = info.bitsPerSample;
-    return result;
-}
+/// Accumulates RMS energy for a waveform while the audio is still decoding.
+///
+/// Keeping every decoded sample is not an option — three hours of 44.1 kHz
+/// stereo audio is close to a billion samples — so energy is folded into a
+/// fixed set of buckets instead.  Each bucket covers samplesPerBucket_
+/// consecutive samples; once the arrays are full, adjacent buckets are merged
+/// pairwise and the span per bucket doubles.  Memory therefore stays bounded
+/// regardless of duration, while short inputs (which never trigger a merge) are
+/// summarized sample-exact.
+///
+/// The window bounds in Build() are computed with 64-bit arithmetic on purpose:
+/// for longer files the product `i * totalSamples` easily exceeds a 32-bit
+/// integer, which would wrap to a negative offset.  The caller is expected to
+/// validate the normalization mode beforehand.
+class WaveformAccumulator {
+public:
+    explicit WaveformAccumulator(int numberOfSamples)
+            : numberOfSamples_(numberOfSamples) {
+        // Aim for kBucketsPerWindow buckets per output point so window bounds
+        // land close to a bucket edge, keeping the RMS error negligible once
+        // merging kicks in.
+        int64_t target = static_cast<int64_t>(numberOfSamples) * kBucketsPerWindow;
+        int64_t capacity = std::min(std::max(target, kMinBuckets), kMaxBuckets);
+        // An even capacity keeps pairwise merging exact.
+        if (capacity % 2 != 0) capacity++;
+        sumSquares_.resize(static_cast<size_t>(capacity), 0.0);
+        counts_.resize(static_cast<size_t>(capacity), 0);
+    }
+
+    /// Adds a chunk of interleaved little-endian 16-bit PCM.  A sample split
+    /// across two chunks is carried over instead of dropped.
+    void AddPcm(const uint8_t* data, size_t size) {
+        size_t offset = 0;
+        if (hasPendingByte_ && size > 0) {
+            Add(static_cast<int16_t>(static_cast<uint16_t>(pendingByte_) |
+                                     (static_cast<uint16_t>(data[0]) << 8)));
+            hasPendingByte_ = false;
+            offset = 1;
+        }
+        for (; offset + 1 < size; offset += 2) {
+            Add(static_cast<int16_t>(static_cast<uint16_t>(data[offset]) |
+                                     (static_cast<uint16_t>(data[offset + 1]) << 8)));
+        }
+        if (offset < size) {
+            pendingByte_ = data[offset];
+            hasPendingByte_ = true;
+        }
+    }
+
+    /// Builds the normalized waveform from everything accumulated so far.
+    std::vector<double> Build(const std::string& normalization) const {
+        if (totalSamples_ == 0) {
+            return std::vector<double>(static_cast<size_t>(numberOfSamples_), 0.0);
+        }
+
+        int64_t windowSize = std::max<int64_t>(1, totalSamples_ / numberOfSamples_);
+        std::vector<double> waveform;
+        double maxRms = 0;
+
+        for (int i = 0; i < numberOfSamples_; i++) {
+            int64_t start = static_cast<int64_t>(i) * totalSamples_ / numberOfSamples_;
+            if (start >= totalSamples_) break;
+            int64_t end = std::min(start + windowSize, totalSamples_);
+
+            double rms = std::sqrt(SumSquaresIn(start, end) /
+                                   static_cast<double>(end - start));
+            waveform.push_back(rms);
+            if (rms > maxRms) maxRms = rms;
+        }
+
+        // Samples are signed 16-bit PCM with range [-32768, 32767], so absolute
+        // mode divides by the max magnitude (32768) to keep the result inside
+        // [0.0, 1.0] even when a window is filled with -32768.
+        const bool useAbsolute = (normalization == "absolute");
+        std::vector<double> result;
+        result.reserve(static_cast<size_t>(numberOfSamples_));
+        for (double value : waveform) {
+            result.push_back(useAbsolute ? value / 32768.0
+                                         : ((maxRms > 0) ? value / maxRms : 0.0));
+        }
+        // Pad if the audio was shorter than the requested resolution.
+        result.resize(static_cast<size_t>(numberOfSamples_), 0.0);
+        return result;
+    }
+
+private:
+    static constexpr int64_t kBucketsPerWindow = 256;
+    static constexpr int64_t kMinBuckets = 1024;
+
+    /// Caps the accumulator at ~4 MB (one double plus one int64 per bucket).
+    static constexpr int64_t kMaxBuckets = 262144;
+
+    void Add(int16_t sample) {
+        if (bucketCount_ == 0 || counts_[bucketCount_ - 1] >= samplesPerBucket_) {
+            if (bucketCount_ == counts_.size()) MergeAdjacentBuckets();
+            bucketCount_++;
+            sumSquares_[bucketCount_ - 1] = 0.0;
+            counts_[bucketCount_ - 1] = 0;
+        }
+        double value = static_cast<double>(sample);
+        sumSquares_[bucketCount_ - 1] += value * value;
+        counts_[bucketCount_ - 1]++;
+        totalSamples_++;
+    }
+
+    /// Halves the resolution so more samples fit in the same arrays.
+    void MergeAdjacentBuckets() {
+        size_t dst = 0;
+        for (size_t src = 0; src < bucketCount_; src += 2) {
+            sumSquares_[dst] = sumSquares_[src] + sumSquares_[src + 1];
+            counts_[dst] = counts_[src] + counts_[src + 1];
+            dst++;
+        }
+        bucketCount_ = dst;
+        samplesPerBucket_ *= 2;
+    }
+
+    /// Sum of squares over the sample range [start, end).
+    double SumSquaresIn(int64_t start, int64_t end) const {
+        double sum = 0;
+        // Every bucket but the last is full, so bucket b starts at
+        // b * samplesPerBucket_.
+        size_t bucket = static_cast<size_t>(start / samplesPerBucket_);
+        for (; bucket < bucketCount_; bucket++) {
+            int64_t bucketStart = static_cast<int64_t>(bucket) * samplesPerBucket_;
+            if (bucketStart >= end) break;
+            int64_t bucketEnd = bucketStart + counts_[bucket];
+            int64_t overlap = std::min(end, bucketEnd) - std::max(start, bucketStart);
+            if (overlap <= 0) continue;
+            if (overlap >= counts_[bucket]) {
+                sum += sumSquares_[bucket];
+            } else {
+                // Partial overlap: assume the energy is spread evenly across
+                // the bucket.
+                sum += sumSquares_[bucket] * static_cast<double>(overlap) /
+                       static_cast<double>(counts_[bucket]);
+            }
+        }
+        return sum;
+    }
+
+    int numberOfSamples_;
+    std::vector<double> sumSquares_;
+    std::vector<int64_t> counts_;
+
+    /// Number of samples each full bucket covers; doubles on every merge.
+    int64_t samplesPerBucket_ = 1;
+    size_t bucketCount_ = 0;
+    int64_t totalSamples_ = 0;
+    uint8_t pendingByte_ = 0;
+    bool hasPendingByte_ = false;
+};
 
 static void WriteWavHeader(std::ostream& file, uint32_t dataSize,
                            uint32_t sampleRate, uint16_t channels,
@@ -312,16 +467,59 @@ static std::string ConvertToWav(const std::string& inputPath,
     return outputPath;
 }
 
-static std::string ConvertToM4a(const std::string& inputPath,
-                                const std::string& outputPath) {
-    // Stream PCM to temp WAV, then encode to M4A via GStreamer pipeline
-    std::string tempWav = WriteTempFile({}, "wav");
-    StreamPcmToWav(inputPath, tempWav);
+/// The AAC encoders tried for M4A output, in order of preference. avenc_aac
+/// (gst-libav) is the one the plugin always used; fdkaacenc and voaacenc
+/// (gst-plugins-bad) are the fallbacks for systems without gst-libav. All
+/// three take their bitrate in bits per second.
+/// Based on a fallback by Jinwoo Lee (potatosalad775).
+static const char* const kAacEncoders[] = {"avenc_aac", "fdkaacenc", "voaacenc"};
 
-    gchar* srcUri = g_filename_to_uri(tempWav.c_str(), nullptr, nullptr);
+/// Bit rate of M4A output, in bits per second (avenc_aac's default).
+static constexpr int kAacBitRate = 128000;
+
+/// Returns the name of the first AAC encoder in kAacEncoders that GStreamer
+/// can instantiate, so that a plugin that is in the registry but fails to load
+/// is skipped. Throws when none is available, before any decoding starts.
+static std::string RequireAacEncoder() {
+    for (const char* name : kAacEncoders) {
+        GstElement* element = gst_element_factory_make(name, nullptr);
+        if (element) {
+            gst_object_unref(element);
+            return name;
+        }
+    }
+    throw std::runtime_error(
+        "No GStreamer AAC encoder found for M4A output (tried avenc_aac, "
+        "fdkaacenc and voaacenc). Install gst-libav (gstreamer1.0-libav on "
+        "Debian/Ubuntu) or gst-plugins-bad (gstreamer1.0-plugins-bad).");
+}
+
+/// Sets the target bitrate of an AAC encoder in bits per second, clamped to
+/// the range the element accepts. fdkaacenc 1.22 and later only honours it in
+/// constant bitrate mode.
+static void SetAacBitRate(GstElement* encoder, int bitRate) {
+    GObjectClass* klass = G_OBJECT_GET_CLASS(encoder);
+    if (g_object_class_find_property(klass, "rate-control")) {
+        gst_util_set_object_arg(G_OBJECT(encoder), "rate-control", "cbr");
+    }
+    GParamSpec* spec = g_object_class_find_property(klass, "bitrate");
+    if (!spec || !G_IS_PARAM_SPEC_INT(spec)) return;
+    GParamSpecInt* range = G_PARAM_SPEC_INT(spec);
+    g_object_set(encoder, "bitrate",
+                 std::clamp(bitRate, range->minimum, range->maximum), nullptr);
+}
+
+/// Encodes the WAV file at wavPath to AAC-LC in an M4A file at outputPath
+/// with the AAC encoder named encoderName (see RequireAacEncoder), and
+/// removes wavPath.
+static void EncodeWavToM4a(const std::string& wavPath,
+                           const std::string& outputPath,
+                           const std::string& encoderName) {
+    gchar* srcUri = g_filename_to_uri(wavPath.c_str(), nullptr, nullptr);
     std::string pipeDesc =
-        std::string("uridecodebin uri=\"") + srcUri + "\" ! audioconvert ! "
-        "avenc_aac ! mp4mux ! filesink location=\"" + outputPath + "\"";
+        std::string("uridecodebin uri=\"") + srcUri + "\" ! audioconvert ! " +
+        encoderName + " name=enc ! mp4mux ! filesink location=\"" +
+        outputPath + "\"";
     g_free(srcUri);
 
     GError* error = nullptr;
@@ -330,8 +528,14 @@ static std::string ConvertToM4a(const std::string& inputPath,
         std::string msg = error ? error->message : "Unknown error";
         if (error) g_error_free(error);
         if (pipeline) gst_object_unref(pipeline);
-        std::remove(tempWav.c_str());
+        std::remove(wavPath.c_str());
         throw std::runtime_error("Failed to create M4A encoding pipeline: " + msg);
+    }
+
+    GstElement* encoder = gst_bin_get_by_name(GST_BIN(pipeline), "enc");
+    if (encoder) {
+        SetAacBitRate(encoder, kAacBitRate);
+        gst_object_unref(encoder);
     }
 
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
@@ -356,12 +560,26 @@ static std::string ConvertToM4a(const std::string& inputPath,
     gst_object_unref(bus);
     gst_element_set_state(pipeline, GST_STATE_NULL);
     gst_object_unref(pipeline);
-    std::remove(tempWav.c_str());
+    std::remove(wavPath.c_str());
 
     if (!success) {
+        std::remove(outputPath.c_str());
         throw std::runtime_error("M4A encoding failed: " + errMsg);
     }
+}
 
+static std::string ConvertToM4a(const std::string& inputPath,
+                                const std::string& outputPath) {
+    // Stream PCM to temp WAV, then encode to M4A via GStreamer pipeline
+    const std::string encoder = RequireAacEncoder();
+    std::string tempWav = WriteTempFile({}, "wav");
+    try {
+        StreamPcmToWav(inputPath, tempWav);
+    } catch (...) {
+        std::remove(tempWav.c_str());
+        throw;
+    }
+    EncodeWavToM4a(tempWav, outputPath, encoder);
     return outputPath;
 }
 
@@ -476,51 +694,15 @@ static std::string TrimAudio(const std::string& inputPath,
 
     if (ext == "m4a") {
         // Stream trimmed PCM to temp WAV, then encode to M4A
+        const std::string encoder = RequireAacEncoder();
         std::string tempWav = WriteTempFile({}, "wav");
-        StreamPcmToWav(inputPath, tempWav, startMs, endMs);
-
-        gchar* srcUri = g_filename_to_uri(tempWav.c_str(), nullptr, nullptr);
-        std::string pipeDesc =
-            std::string("uridecodebin uri=\"") + srcUri + "\" ! audioconvert ! "
-            "avenc_aac ! mp4mux ! filesink location=\"" + outputPath + "\"";
-        g_free(srcUri);
-
-        GError* error = nullptr;
-        GstElement* pipeline = gst_parse_launch(pipeDesc.c_str(), &error);
-        if (!pipeline || error) {
-            std::string msg = error ? error->message : "Unknown error";
-            if (error) g_error_free(error);
-            if (pipeline) gst_object_unref(pipeline);
+        try {
+            StreamPcmToWav(inputPath, tempWav, startMs, endMs);
+        } catch (...) {
             std::remove(tempWav.c_str());
-            throw std::runtime_error("Failed to create M4A pipeline: " + msg);
+            throw;
         }
-
-        gst_element_set_state(pipeline, GST_STATE_PLAYING);
-        GstBus* bus = gst_element_get_bus(pipeline);
-        GstMessage* msg = gst_bus_timed_pop_filtered(bus, GST_CLOCK_TIME_NONE,
-            static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
-
-        bool success = true;
-        std::string errMsg;
-        if (msg) {
-            if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
-                GError* err = nullptr;
-                gst_message_parse_error(msg, &err, nullptr);
-                errMsg = err ? err->message : "Unknown error";
-                if (err) g_error_free(err);
-                success = false;
-            }
-            gst_message_unref(msg);
-        }
-
-        gst_object_unref(bus);
-        gst_element_set_state(pipeline, GST_STATE_NULL);
-        gst_object_unref(pipeline);
-        std::remove(tempWav.c_str());
-
-        if (!success) {
-            throw std::runtime_error("M4A encoding failed: " + errMsg);
-        }
+        EncodeWavToM4a(tempWav, outputPath, encoder);
     } else {
         StreamPcmToWav(inputPath, outputPath, startMs, endMs);
     }
@@ -528,50 +710,26 @@ static std::string TrimAudio(const std::string& inputPath,
     return outputPath;
 }
 
-static FlValue* GetWaveform(const std::string& path, int numberOfSamples) {
-    auto pcm = DecodeToPcm(path);
+static FlValue* GetWaveform(const std::string& path, int numberOfSamples,
+                            const std::string& normalization = "perFile") {
+    // Fail fast on an invalid normalization mode before doing the expensive
+    // decode + RMS work below.
+    if (normalization != "perFile" && normalization != "absolute") {
+        throw std::invalid_argument(
+            "Unknown waveform normalization: " + normalization);
+    }
+
+    // RMS energy is folded into the accumulator while decoding, so the whole
+    // track never has to be held in memory (#49).
+    WaveformAccumulator accumulator(numberOfSamples);
+    DecodeToPcmStream(path, [&](const uint8_t* data, size_t size) {
+        accumulator.AddPcm(data, size);
+    });
 
     FlValue* list = fl_value_new_list();
-
-    if (pcm.data.empty()) {
-        for (int i = 0; i < numberOfSamples; i++) {
-            fl_value_append_take(list, fl_value_new_float(0.0));
-        }
-        return list;
+    for (double value : accumulator.Build(normalization)) {
+        fl_value_append_take(list, fl_value_new_float(value));
     }
-
-    const int16_t* samples = reinterpret_cast<const int16_t*>(pcm.data.data());
-    size_t totalSamples = pcm.data.size() / 2;
-    size_t samplesPerWindow =
-        std::max(static_cast<size_t>(1), totalSamples / numberOfSamples);
-
-    std::vector<double> waveform;
-    double maxRms = 0;
-
-    for (int i = 0; i < numberOfSamples; i++) {
-        size_t start = static_cast<size_t>(i) * totalSamples / numberOfSamples;
-        size_t end = std::min(start + samplesPerWindow, totalSamples);
-        if (start >= totalSamples) break;
-
-        double sumSquares = 0;
-        for (size_t j = start; j < end; j++) {
-            double s = static_cast<double>(samples[j]);
-            sumSquares += s * s;
-        }
-        double rms = std::sqrt(sumSquares / (end - start));
-        waveform.push_back(rms);
-        if (rms > maxRms) maxRms = rms;
-    }
-
-    for (size_t i = 0; i < waveform.size(); i++) {
-        double normalized = (maxRms > 0) ? waveform[i] / maxRms : 0.0;
-        fl_value_append_take(list, fl_value_new_float(normalized));
-    }
-
-    while (fl_value_get_length(list) < static_cast<size_t>(numberOfSamples)) {
-        fl_value_append_take(list, fl_value_new_float(0.0));
-    }
-
     return list;
 }
 
@@ -583,24 +741,53 @@ static FlValue* GetWaveform(const std::string& path, int numberOfSamples) {
     (G_TYPE_CHECK_INSTANCE_CAST((obj), audio_decoder_plugin_get_type(), \
                                 AudioDecoderPlugin))
 
+typedef struct _AudioDecoderPlugin AudioDecoderPlugin;
+typedef struct _AudioDecoderPluginClass AudioDecoderPluginClass;
+
 struct _AudioDecoderPlugin {
     GObject parent_instance;
     FlMethodChannel* channel;
 };
 
+struct _AudioDecoderPluginClass {
+    GObjectClass parent_class;
+};
+
 G_DEFINE_TYPE(AudioDecoderPlugin, audio_decoder_plugin, g_object_get_type())
 
+struct PendingResponse {
+    FlMethodCall* method_call;
+    FlMethodResponse* response;
+};
+
+static gboolean respond_on_main_thread(gpointer data) {
+    auto* pending = static_cast<PendingResponse*>(data);
+    fl_method_call_respond(pending->method_call, pending->response, nullptr);
+    g_object_unref(pending->response);
+    g_object_unref(pending->method_call);
+    delete pending;
+    return G_SOURCE_REMOVE;
+}
+
+// The work runs on detached std::threads, but the Flutter Linux embedder and
+// GLib objects behind FlMethodCall are not thread-safe: responding from a
+// worker thread raced with the engine and crashed the app on newer Flutter
+// and GLib releases. Responses are therefore handed to the main loop.
+static void send_response(FlMethodCall* method_call, FlMethodResponse* response) {
+    auto* pending = new PendingResponse{
+        FL_METHOD_CALL(g_object_ref(method_call)), response};
+    g_main_context_invoke(nullptr, respond_on_main_thread, pending);
+}
+
 static void send_success(FlMethodCall* method_call, FlValue* result) {
-    g_autoptr(FlMethodResponse) response =
-        FL_METHOD_RESPONSE(fl_method_success_response_new(result));
-    fl_method_call_respond(method_call, response, nullptr);
+    send_response(method_call,
+                  FL_METHOD_RESPONSE(fl_method_success_response_new(result)));
 }
 
 static void send_error(FlMethodCall* method_call, const char* code,
                        const char* message) {
-    g_autoptr(FlMethodResponse) response =
-        FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr));
-    fl_method_call_respond(method_call, response, nullptr);
+    send_response(method_call,
+                  FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr)));
 }
 
 static void handle_method_call(AudioDecoderPlugin* self,
@@ -747,11 +934,16 @@ static void handle_method_call(AudioDecoderPlugin* self,
         }
         std::string path = fl_value_get_string(pathVal);
         int numberOfSamples = static_cast<int>(fl_value_get_int(samplesVal));
+        FlValue* normVal = fl_value_lookup_string(args, "normalization");
+        std::string normalization = "perFile";
+        if (normVal && fl_value_get_type(normVal) == FL_VALUE_TYPE_STRING) {
+            normalization = fl_value_get_string(normVal);
+        }
 
         g_object_ref(method_call);
-        std::thread([method_call, path, numberOfSamples]() {
+        std::thread([method_call, path, numberOfSamples, normalization]() {
             try {
-                g_autoptr(FlValue) waveform = GetWaveform(path, numberOfSamples);
+                g_autoptr(FlValue) waveform = GetWaveform(path, numberOfSamples, normalization);
                 send_success(method_call, waveform);
             } catch (const std::exception& e) {
                 send_error(method_call, "WAVEFORM_ERROR", e.what());
@@ -967,15 +1159,20 @@ static void handle_method_call(AudioDecoderPlugin* self,
         std::vector<uint8_t> inputData(rawData, rawData + dataLen);
         std::string formatHint = fl_value_get_string(hintVal);
         int numberOfSamples = static_cast<int>(fl_value_get_int(samplesVal));
+        FlValue* normVal = fl_value_lookup_string(args, "normalization");
+        std::string normalization = "perFile";
+        if (normVal && fl_value_get_type(normVal) == FL_VALUE_TYPE_STRING) {
+            normalization = fl_value_get_string(normVal);
+        }
 
         g_object_ref(method_call);
         std::thread([method_call, inputData = std::move(inputData), formatHint,
-                     numberOfSamples]() {
+                     numberOfSamples, normalization]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 try {
                     g_autoptr(FlValue) waveform =
-                        GetWaveform(tempInput, numberOfSamples);
+                        GetWaveform(tempInput, numberOfSamples, normalization);
                     std::remove(tempInput.c_str());
                     send_success(method_call, waveform);
                 } catch (...) {
