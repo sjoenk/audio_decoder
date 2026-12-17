@@ -23,6 +23,7 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.sqrt
@@ -117,15 +118,32 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         context = flutterPluginBinding.applicationContext
     }
 
+    /** Ids of calls that Dart asked to cancel and that have not stopped yet. */
+    private val cancelledIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+
+    /** Thrown inside a call that was cancelled. */
+    private class CancelledException : Exception("Cancelled")
+
     /**
      * Reports the progress of the call with [id] ("progressId" argument) on
-     * the progress event channel, at most once per percent.
-     * Without an id it does nothing.
+     * the progress event channel, at most once per percent, and stops the
+     * call when Dart cancels it. Without an id it does nothing.
      */
-    private inner class Progress(private val id: Int?) {
+    private inner class Progress(val id: Int?) {
         private var lastPercent = -1
+        private var cancelled = false
+
+        /** Throws [CancelledException] once the call has been cancelled. */
+        fun checkCancelled() {
+            if (id == null) return
+            if (cancelled || cancelledIds.remove(id)) {
+                cancelled = true
+                throw CancelledException()
+            }
+        }
 
         fun report(fraction: Double) {
+            checkCancelled()
             if (id == null) return
             val percent = (fraction.coerceIn(0.0, 1.0) * 100).toInt()
             if (percent <= lastPercent) return
@@ -137,8 +155,22 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
     private fun progressOf(call: MethodCall) = Progress(call.argument<Int>("progressId"))
 
+    /**
+     * Answers a failed call with [code], or with CANCELLED when it was
+     * cancelled, in which case the partial [outputPath] is removed.
+     */
+    private fun fail(result: Result, e: Exception, code: String, outputPath: String? = null) {
+        val cancelled = e is CancelledException
+        if (cancelled && outputPath != null) File(outputPath).delete()
+        mainHandler.post { result.error(if (cancelled) "CANCELLED" else code, e.message, null) }
+    }
+
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
+            "cancel" -> {
+                call.argument<Int>("progressId")?.let { cancelledIds.add(it) }
+                result.success(null)
+            }
             // Not part of the Dart API: lets the integration tests and the
             // benchmark compare the native MP3 decoder with MediaCodec.
             "setNativeMp3Enabled" -> {
@@ -167,9 +199,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                             result.success(outputPath)
                         }
                     } catch (e: Exception) {
-                        mainHandler.post {
-                            result.error("CONVERSION_ERROR", e.message, null)
-                        }
+                        fail(result, e, "CONVERSION_ERROR", outputPath)
                     }
                 }
             }
@@ -189,9 +219,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                             result.success(outputPath)
                         }
                     } catch (e: Exception) {
-                        mainHandler.post {
-                            result.error("CONVERSION_ERROR", e.message, null)
-                        }
+                        fail(result, e, "CONVERSION_ERROR", outputPath)
                     }
                 }
             }
@@ -231,9 +259,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                             result.success(outputPath)
                         }
                     } catch (e: Exception) {
-                        mainHandler.post {
-                            result.error("TRIM_ERROR", e.message, null)
-                        }
+                        fail(result, e, "TRIM_ERROR", outputPath)
                     }
                 }
             }
@@ -245,16 +271,15 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "path and numberOfSamples are required", null)
                     return
                 }
+                val progress = progressOf(call)
                 runInBackground {
                     try {
-                        val waveform = performGetWaveform(path, numberOfSamples, normalization)
+                        val waveform = performGetWaveform(path, numberOfSamples, normalization, progress)
                         mainHandler.post {
                             result.success(waveform)
                         }
                     } catch (e: Exception) {
-                        mainHandler.post {
-                            result.error("WAVEFORM_ERROR", e.message, null)
-                        }
+                        fail(result, e, "WAVEFORM_ERROR")
                     }
                 }
             }
@@ -287,9 +312,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                             tempOutput.delete()
                         }
                     } catch (e: Exception) {
-                        mainHandler.post {
-                            result.error("CONVERSION_ERROR", e.message, null)
-                        }
+                        fail(result, e, "CONVERSION_ERROR")
                     }
                 }
             }
@@ -315,9 +338,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                             tempOutput.delete()
                         }
                     } catch (e: Exception) {
-                        mainHandler.post {
-                            result.error("CONVERSION_ERROR", e.message, null)
-                        }
+                        fail(result, e, "CONVERSION_ERROR")
                     }
                 }
             }
@@ -368,9 +389,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                             tempOutput.delete()
                         }
                     } catch (e: Exception) {
-                        mainHandler.post {
-                            result.error("TRIM_ERROR", e.message, null)
-                        }
+                        fail(result, e, "TRIM_ERROR")
                     }
                 }
             }
@@ -383,19 +402,18 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputData, formatHint and numberOfSamples are required", null)
                     return
                 }
+                val progress = progressOf(call)
                 runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         try {
-                            val waveform = performGetWaveform(tempInput.absolutePath, numberOfSamples, normalization)
+                            val waveform = performGetWaveform(tempInput.absolutePath, numberOfSamples, normalization, progress)
                             mainHandler.post { result.success(waveform) }
                         } finally {
                             tempInput.delete()
                         }
                     } catch (e: Exception) {
-                        mainHandler.post {
-                            result.error("WAVEFORM_ERROR", e.message, null)
-                        }
+                        fail(result, e, "WAVEFORM_ERROR")
                     }
                 }
             }
@@ -784,7 +802,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             end - timeRangeUs.first
         }
         val wrap: (DecodedPcm) -> DecodedPcm = { source ->
-            if (progress == null || expectedUs <= 0) source else ProgressPcm(source, expectedUs, progress)
+            if (progress == null || progress.id == null) source else ProgressPcm(source, expectedUs, progress)
         }
         if (track.mime == MediaFormat.MIMETYPE_AUDIO_MPEG && nativeMp3Enabled) {
             val native = try {
@@ -816,7 +834,8 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
     /**
      * Passes [source] through and reports how much of [expectedUs] of audio
-     * it has delivered so far.
+     * it has delivered so far, or only checks for a cancel when [expectedUs]
+     * is unknown (0).
      */
     private class ProgressPcm(
         private val source: DecodedPcm,
@@ -828,7 +847,11 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         override fun next(): ByteArray? {
             val chunk = source.next() ?: return null
             frames += chunk.size / (2 * source.channelCount)
-            progress.report(frames * 1_000_000.0 / source.sampleRate / expectedUs)
+            if (expectedUs > 0) {
+                progress.report(frames * 1_000_000.0 / source.sampleRate / expectedUs)
+            } else {
+                progress.checkCancelled()
+            }
             return chunk
         }
     }
@@ -1058,6 +1081,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         path: String,
         numberOfSamples: Int,
         normalization: String = "perFile",
+        progress: Progress? = null,
     ): List<Double> {
         // Fail fast on an invalid normalization mode before setting up the
         // MediaExtractor and decoding the PCM samples.
@@ -1068,7 +1092,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         }
 
         val accumulator = WaveformAccumulator(numberOfSamples)
-        withPcmSource(path) { source ->
+        withPcmSource(path, progress = progress) { source ->
             while (true) {
                 val chunk = source.next() ?: break
                 accumulator.addPcm(chunk)

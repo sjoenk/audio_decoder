@@ -1,5 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'dart:async';
+
+import 'package:audio_decoder/audio_cancel_token.dart';
 import 'package:audio_decoder/audio_decoder_method_channel.dart';
 import 'package:audio_decoder/audio_decoder_exception.dart';
 import 'package:audio_decoder/audio_format.dart';
@@ -546,6 +549,84 @@ void main() {
       });
 
       await platform.convertTo('/in.mp3', '/out.wav', format: AudioFormat.wav, bitDepth: 24, bitRate: 1);
+    });
+
+    test('getWaveform reports progress for its call', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        expect(call.method, 'getWaveform');
+        final id = call.arguments['progressId'] as int;
+        sink!.success({'id': id, 'progress': 0.5});
+        await pumpEventQueue();
+        return [0.1, 0.2];
+      });
+
+      final progress = <double>[];
+      final result = await platform.getWaveform('/in.mp3', 2, onProgress: progress.add);
+      expect(result, [0.1, 0.2]);
+      expect(progress, [0.5, 1.0]);
+    });
+
+    test('a cancelToken alone sends a progressId but does not listen', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        expect(call.arguments['progressId'], isA<int>());
+        return Uint8List(1);
+      });
+
+      await platform.convertToBytes(Uint8List(1), 'mp3', format: AudioFormat.wav, cancelToken: AudioCancelToken());
+      expect(listening, isFalse);
+    });
+
+    test('an already cancelled token fails without calling native code', () async {
+      var called = false;
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        called = true;
+        return '/out.wav';
+      });
+
+      final token = AudioCancelToken()..cancel();
+      await expectLater(
+        platform.trim('/in.mp3', '/out.wav', Duration.zero, const Duration(seconds: 1), cancelToken: token),
+        throwsA(isA<AudioDecoderException>().having((e) => e.isCancelled, 'isCancelled', isTrue)),
+      );
+      expect(called, isFalse);
+    });
+
+    test('cancelling sends cancel with the id of the running call', () async {
+      final started = Completer<int>();
+      final cancelled = Completer<int>();
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == 'cancel') {
+          cancelled.complete(call.arguments['progressId'] as int);
+          return null;
+        }
+        started.complete(call.arguments['progressId'] as int);
+        final id = await cancelled.future;
+        throw PlatformException(code: 'CANCELLED', message: 'Cancelled for $id');
+      });
+
+      final token = AudioCancelToken();
+      final call = platform.getWaveformBytes(Uint8List(1), 'mp3', 10, cancelToken: token);
+      final id = await started.future;
+      token.cancel();
+      await expectLater(
+        call,
+        throwsA(isA<AudioDecoderException>().having((e) => e.isCancelled, 'isCancelled', isTrue)),
+      );
+      expect(await cancelled.future, id);
+    });
+
+    test('a token cancelled after the call finished sends no cancel', () async {
+      final methods = <String>[];
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        methods.add(call.method);
+        return '/out.wav';
+      });
+
+      final token = AudioCancelToken();
+      await platform.convertTo('/in.mp3', '/out.wav', format: AudioFormat.wav, cancelToken: token);
+      token.cancel();
+      await pumpEventQueue();
+      expect(methods, ['convertToWav']);
     });
 
     test('progress events for the call reach onProgress, ending at 1.0', () async {

@@ -11,9 +11,13 @@ A lightweight Flutter plugin for converting, trimming, and analyzing audio files
 
 - Convert MP3, M4A, AAC, FLAC, OGG, WMA, AIFF, and more to WAV
 - Convert any audio format to M4A (AAC) — compressed output
+- Choose the output sample rate, channels, bit depth (WAV) and bit rate (M4A)
 - Get audio metadata (duration, sample rate, channels, bit rate, format)
 - Trim audio files to a specific time range
 - Extract waveform amplitude data for visualization
+- Progress callbacks, and cancelling a running call with `AudioCancelToken`
+- Check whether a file needs converting (`needsConversion`)
+- Typed errors (`AudioDecoderException`) with a platform error code
 - **Bytes API** — work with in-memory audio (`Uint8List`) without file paths
 - Uses native platform APIs — no FFmpeg or other heavy dependencies (Android bundles a ~60 KB MP3 decoder, see below)
 - Supports Android, iOS, macOS, Windows, Linux, and Web
@@ -64,7 +68,7 @@ Or install via the command line:
 flutter pub add audio_decoder
 ```
 
-No additional setup is needed — the plugin uses built-in platform APIs.
+The plugin requires Flutter 3.44 or later (Dart 3.10). No additional setup is needed — it uses built-in platform APIs.
 
 On **Linux**, GStreamer is required (pre-installed on most distributions). If needed:
 
@@ -127,9 +131,35 @@ final pcm = await AudioDecoder.convertToBytes(
 );
 ```
 
-`onProgress` receives values from 0.0 to 1.0, at most once per percent, and 1.0 when the call succeeds. `trim` and `trimBytes` take it too. On web, where the browser decodes in one step, it only reports 1.0.
+`onProgress` receives values from 0.0 to 1.0, at most once per percent, and 1.0 when the call succeeds. Since 0.9.3 every conversion, trim and waveform method takes it, `convertToWav`, `convertToM4a` and `getWaveform` included. On web, where the browser decodes in one step, it only reports 1.0.
 
 M4A output is AAC-LC: encoders accept the common sample rates from 8000 to 48000 Hz and one or two channels. The Windows encoder only accepts 44100 and 48000 Hz, and rounds the bit rate to 96, 128, 160 or 192 kbps.
+
+### Cancel a running call
+
+Pass an `AudioCancelToken` as `cancelToken` to any conversion, trim or waveform method, and call `cancel()` to stop it. The call then fails with an `AudioDecoderException` whose `isCancelled` is true, and a file it was writing is removed.
+
+```dart
+final token = AudioCancelToken();
+
+final conversion = AudioDecoder.convertTo(
+  '/path/to/long_recording.mp3',
+  '/path/to/output.m4a',
+  format: AudioFormat.m4a,
+  cancelToken: token,
+);
+
+// Later, for example when the user leaves the screen:
+token.cancel();
+
+try {
+  await conversion;
+} on AudioDecoderException catch (e) {
+  if (!e.isCancelled) rethrow;
+}
+```
+
+`token.isCancelled` tells whether `cancel()` was called, and `token.whenCancelled` is a `Future` that completes when it is. One token can cancel several calls. Cancelling is best effort: a call that finishes before the platform sees the cancel completes normally. On web the browser cannot stop decoding, so a cancelled call fails once decoding is done.
 
 ### Get audio info
 
@@ -166,8 +196,8 @@ final waveform = await AudioDecoder.getWaveform(
 // waveform = [0.12, 0.45, 0.87, 0.23, ...]
 ```
 
-By default each waveform is rescaled per file so its loudest window
-equals 1.0 — best for showing a single track in isolation. When you
+By default (`WaveformNormalization.perFile`) each waveform is rescaled
+per file so its loudest window equals 1.0 — best for showing a single track in isolation. When you
 need to compare loudness across multiple tracks (e.g. a music app
 showing several songs side by side), pass
 `WaveformNormalization.absolute` to preserve relative loudness across
@@ -213,6 +243,12 @@ final pcmBytes = await AudioDecoder.convertToWavBytes(
   includeHeader: false,  // returns raw interleaved PCM samples only
 );
 
+// Convert bytes to M4A (not available on web)
+final m4aBytes = await AudioDecoder.convertToM4aBytes(
+  mp3Bytes,
+  formatHint: 'mp3',
+);
+
 // Get metadata from bytes
 final info = await AudioDecoder.getAudioInfoBytes(
   mp3Bytes,
@@ -243,8 +279,21 @@ The `formatHint` parameter tells the native decoder what format the bytes are in
 Every method reports failures through the returned `Future`:
 
 - `ArgumentError` for invalid arguments, such as a sample rate of 0 or a trim range whose end is not after its start.
-- `AudioDecoderException` when the platform cannot read, decode or write the audio. Its `code` holds the platform's error code (for example `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and `details` any extra information.
+- `AudioDecoderException` when the platform cannot read, decode or write the audio. Its `code` holds the platform's error code (for example `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and `details` any extra information. A call cancelled with an `AudioCancelToken` has the code `CANCELLED`, and `isCancelled` is true.
 - `UnsupportedError` for the file-based methods on web.
+
+The native platforms use these codes:
+
+| Code | Meaning |
+|---|---|
+| `INVALID_ARGUMENTS` | A required argument is missing |
+| `CONVERSION_ERROR` | `convertToWav`, `convertToM4a`, `convertTo` or a bytes version failed |
+| `TRIM_ERROR` | `trim` or `trimBytes` failed |
+| `INFO_ERROR` | `getAudioInfo` or `getAudioInfoBytes` failed |
+| `WAVEFORM_ERROR` | `getWaveform` or `getWaveformBytes` failed |
+| `CANCELLED` | The call was cancelled with an `AudioCancelToken` |
+
+On web, errors from the browser have no code, except `CANCELLED`.
 
 ```dart
 try {
@@ -256,7 +305,7 @@ try {
 
 ## Upgrading to 1.0.0
 
-1.0.0 removed the names below, which were deprecated in 0.9.2. If your code builds on 0.9.2 without deprecation warnings, it builds on 1.0.0 unchanged.
+1.0.0 removed the names below, which were deprecated in 0.9.2. If your code builds on 0.9.2 or 0.9.3 without deprecation warnings, it builds on 1.0.0 unchanged.
 
 | Removed in 1.0.0 | Use instead |
 |---|---|
@@ -269,18 +318,28 @@ If you wrote your own platform implementation by extending `AudioDecoderPlatform
 
 ## Supported formats
 
-The `needsConversion` helper recognizes these extensions:
+The plugin decodes whatever the platform's own decoders can read, so the input formats differ per platform. Typical support:
+
+| Platform | Input formats |
+|---|---|
+| Android | MP3, AAC/M4A, WAV, FLAC, Ogg Vorbis, Opus, AMR |
+| iOS, macOS | MP3, AAC/M4A, ALAC, WAV, AIFF, CAF, FLAC |
+| Windows | MP3, AAC/M4A, WAV, WMA; FLAC and ALAC on Windows 10 and later |
+| Linux | Whatever the installed GStreamer plugins decode (`-good`, `-bad`, `-ugly`, `-libav`) |
+| Web | Whatever the browser's Web Audio API decodes; MP3, AAC/M4A and WAV everywhere |
+
+The exact list depends on the OS version and installed codecs. You can always call a method on any file: it fails with an `AudioDecoderException` if the platform cannot decode it.
+
+`AudioDecoder.needsConversion(path)` returns true for these extensions (`AudioDecoder.supportedExtensions`), and false for `.wav` and `.wave`:
 
 `.mp3` `.m4a` `.aac` `.mp4` `.ogg` `.oga` `.opus` `.flac` `.wma` `.aiff` `.aif` `.amr` `.caf` `.alac` `.webm`
-
-The native decoders may support additional formats. You can always call `convertToWav` directly on any file — it will throw an `AudioDecoderException` if the platform cannot decode it.
 
 ## Output formats
 
 ### WAV
 - PCM signed little-endian (16-bit by default, configurable to 8, 24, or 32-bit)
 - Sample rate and channel count default to source values, optionally overridable
-- Standard 44-byte RIFF/WAVE header (can be omitted with `includeHeader: false` in `convertToWavBytes` for raw PCM output)
+- Standard 44-byte RIFF/WAVE header (can be omitted for raw PCM output with `includeHeader: false` in `convertToWavBytes`, or `WavOptions(includeHeader: false)` in `convertToBytes`)
 
 ### M4A
 - AAC-LC encoding at 128 kbps, configurable with `M4aOptions(bitRate: ...)` in `convertTo` / `convertToBytes`

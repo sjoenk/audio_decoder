@@ -397,6 +397,89 @@ void main() {
       expect(info.channels, 1);
     });
 
+    testWidgets('getWaveform and the old convert methods report progress', (
+      WidgetTester tester,
+    ) async {
+      final inputPath = '${tempDir.path}/progress_waveform_input.wav';
+      await writePcmWavFile(path: inputPath, frameCount: 44100 * 30);
+
+      final waveformProgress = <double>[];
+      final waveform = await AudioDecoder.getWaveform(inputPath, numberOfSamples: 50, onProgress: waveformProgress.add);
+      expect(waveform.length, 50);
+      checkedProgress(waveformProgress);
+      expect(waveformProgress.length, greaterThan(2), reason: 'Expected progress before the end');
+
+      final bytesProgress = <double>[];
+      await AudioDecoder.getWaveformBytes(
+        await File(inputPath).readAsBytes(),
+        formatHint: 'wav',
+        numberOfSamples: 50,
+        onProgress: bytesProgress.add,
+      );
+      checkedProgress(bytesProgress);
+
+      final wavProgress = <double>[];
+      await AudioDecoder.convertToWav(
+        inputPath,
+        tempOutputPath('progress_old_wav', 'wav'),
+        sampleRate: 22050,
+        onProgress: wavProgress.add,
+      );
+      checkedProgress(wavProgress);
+
+      final m4aProgress = <double>[];
+      await AudioDecoder.convertToM4a(inputPath, tempOutputPath('progress_old_m4a', 'm4a'), onProgress: m4aProgress.add);
+      checkedProgress(m4aProgress);
+    });
+
+    testWidgets('a cancelled conversion fails and leaves no file', (
+      WidgetTester tester,
+    ) async {
+      // Five minutes of audio, so the encoder is still busy when the cancel
+      // arrives.
+      final inputPath = '${tempDir.path}/cancel_input.wav';
+      await writePcmWavFile(path: inputPath, frameCount: 44100 * 300);
+      final outputPath = tempOutputPath('cancel', 'm4a');
+
+      // Cancelled right after the call starts: the cancel reaches native
+      // code on the heels of the call, long before five minutes are encoded.
+      final token = AudioCancelToken();
+      final progress = <double>[];
+      final call = AudioDecoder.convertTo(
+        inputPath,
+        outputPath,
+        format: AudioFormat.m4a,
+        onProgress: progress.add,
+        cancelToken: token,
+      );
+      token.cancel();
+      await expectLater(
+        call,
+        throwsA(isA<AudioDecoderException>().having((e) => e.isCancelled, 'isCancelled', isTrue)),
+      );
+      expect(progress, isNot(contains(1.0)));
+      expect(File(outputPath).existsSync(), isFalse, reason: 'The partial output must be removed');
+
+      // The plugin keeps working after a cancel.
+      final waveform = await AudioDecoder.getWaveform(inputPath, numberOfSamples: 10);
+      expect(waveform.length, 10);
+    });
+
+    testWidgets('a cancelled waveform fails', (
+      WidgetTester tester,
+    ) async {
+      final inputPath = '${tempDir.path}/cancel_waveform_input.wav';
+      await writePcmWavFile(path: inputPath, frameCount: 44100 * 300);
+
+      final token = AudioCancelToken();
+      final call = AudioDecoder.getWaveform(inputPath, cancelToken: token);
+      token.cancel();
+      await expectLater(
+        call,
+        throwsA(isA<AudioDecoderException>().having((e) => e.isCancelled, 'isCancelled', isTrue)),
+      );
+    });
+
     testWidgets('convertToBytes without header returns raw PCM', (
       WidgetTester tester,
     ) async {

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'audio_cancel_token.dart';
 import 'audio_decoder_exception.dart';
 import 'audio_decoder_platform_interface.dart';
 import 'audio_format.dart';
@@ -26,29 +27,55 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
   final _progressListeners = <int, _ProgressListener>{};
   int _nextProgressId = 0;
 
-  /// Runs [call] with a progress id when [onProgress] is set, and passes the
-  /// progress events for that id to [onProgress], ending with 1.0.
-  Future<T> _withProgress<T>(ProgressCallback? onProgress, Future<T> Function(int? progressId) call) async {
-    if (onProgress == null) return call(null);
+  /// Runs [call] with a call id when [onProgress] or [cancelToken] is set.
+  ///
+  /// Native code reports progress for that id on [progressChannel], which
+  /// goes to [onProgress] and ends with 1.0, and stops the call when it gets
+  /// a `cancel` call with the id after [cancelToken] is cancelled.
+  Future<T> _track<T>(
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
+    Future<T> Function(int? progressId) call,
+  ) async {
+    if (cancelToken?.isCancelled ?? false) {
+      throw const AudioDecoderException('Cancelled', code: AudioDecoderException.cancelledCode);
+    }
+    if (onProgress == null && cancelToken == null) return call(null);
     final id = _nextProgressId++;
-    final listener = _ProgressListener(onProgress);
-    _progressListeners[id] = listener;
-    // Listening is a message on the same channel as the call below, so the
-    // native side has its event sink before the call starts.
-    _progressSubscription ??= progressChannel.receiveBroadcastStream().listen(
-      _onProgressEvent,
-      // Progress is a courtesy: a broken event channel must not fail calls.
-      onError: (Object _) {},
+    final listener = onProgress == null ? null : _ProgressListener(onProgress);
+    if (listener != null) {
+      _progressListeners[id] = listener;
+      // Listening is a message on the same channel as the call below, so the
+      // native side has its event sink before the call starts.
+      _progressSubscription ??= progressChannel.receiveBroadcastStream().listen(
+        _onProgressEvent,
+        // Progress is a courtesy: a broken event channel must not fail calls.
+        onError: (Object _) {},
+      );
+    }
+    var running = true;
+    unawaited(
+      cancelToken?.whenCancelled.then((_) async {
+        if (!running) return;
+        try {
+          await methodChannel.invokeMethod<void>('cancel', {'progressId': id});
+        } on Object {
+          // A platform without cancel support lets the call finish.
+        }
+      }),
     );
     try {
       final result = await call(id);
-      listener.report(1.0);
+      listener?.report(1.0);
       return result;
     } finally {
-      _progressListeners.remove(id);
-      if (_progressListeners.isEmpty) {
-        unawaited(_progressSubscription?.cancel());
-        _progressSubscription = null;
+      running = false;
+      if (listener != null) {
+        _progressListeners.remove(id);
+        if (_progressListeners.isEmpty) {
+          unawaited(_progressSubscription?.cancel());
+          _progressSubscription = null;
+        }
       }
     }
   }
@@ -136,12 +163,17 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     String path,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
-    return _invoke('getWaveform', {
-      'path': path,
-      'numberOfSamples': numberOfSamples,
-      'normalization': normalization.wireValue,
-    }, _parseWaveform);
+    return _track(onProgress, cancelToken, (progressId) {
+      return _invoke('getWaveform', {
+        'path': path,
+        'numberOfSamples': numberOfSamples,
+        'normalization': normalization.wireValue,
+        'progressId': ?progressId,
+      }, _parseWaveform);
+    });
   }
 
   @override
@@ -185,13 +217,18 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     String formatHint,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
-    return _invoke('getWaveformBytes', {
-      'inputData': inputData,
-      'formatHint': formatHint,
-      'numberOfSamples': numberOfSamples,
-      'normalization': normalization.wireValue,
-    }, _parseWaveform);
+    return _track(onProgress, cancelToken, (progressId) {
+      return _invoke('getWaveformBytes', {
+        'inputData': inputData,
+        'formatHint': formatHint,
+        'numberOfSamples': numberOfSamples,
+        'normalization': normalization.wireValue,
+        'progressId': ?progressId,
+      }, _parseWaveform);
+    });
   }
 
   @override
@@ -204,8 +241,9 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     int? bitDepth,
     int? bitRate,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
-    return _withProgress(onProgress, (progressId) {
+    return _track(onProgress, cancelToken, (progressId) {
       final method = switch (format) {
         AudioFormat.wav => 'convertToWav',
         AudioFormat.m4a => 'convertToM4a',
@@ -233,8 +271,9 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     bool includeHeader = true,
     int? bitRate,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
-    return _withProgress(onProgress, (progressId) {
+    return _track(onProgress, cancelToken, (progressId) {
       final method = switch (format) {
         AudioFormat.wav => 'convertToWavBytes',
         AudioFormat.m4a => 'convertToM4aBytes',
@@ -259,8 +298,9 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     Duration start,
     Duration end, {
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
-    return _withProgress(onProgress, (progressId) {
+    return _track(onProgress, cancelToken, (progressId) {
       return _invoke('trimAudio', {
         'inputPath': inputPath,
         'outputPath': outputPath,
@@ -279,8 +319,9 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     Duration end, {
     AudioFormat outputFormat = AudioFormat.wav,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
-    return _withProgress(onProgress, (progressId) {
+    return _track(onProgress, cancelToken, (progressId) {
       return _invoke('trimAudioBytes', {
         'inputData': inputData,
         'formatHint': formatHint,

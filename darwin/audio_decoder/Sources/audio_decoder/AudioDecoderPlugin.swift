@@ -15,6 +15,26 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     /// the main thread.
     fileprivate var progressSink: FlutterEventSink?
 
+    /// Ids of calls that Dart asked to cancel and that have not stopped yet.
+    private var cancelledIds = Set<Int>()
+    private let cancelLock = NSLock()
+
+    /// Whether Dart cancelled the call with [id]; forgets the id.
+    fileprivate func takeCancel(_ id: Int) -> Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return cancelledIds.remove(id) != nil
+    }
+
+    /// The error for a failed call: CANCELLED when it was cancelled, [code]
+    /// otherwise.
+    private func flutterError(_ error: Error, code: String) -> FlutterError {
+        if error is CancelledError {
+            return FlutterError(code: "CANCELLED", message: "Cancelled", details: nil)
+        }
+        return FlutterError(code: code, message: error.localizedDescription, details: nil)
+    }
+
 
     /// Standard RIFF/WAV header size in bytes (no extra chunks).
     private static let wavHeaderSize = 44
@@ -62,6 +82,13 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
+        case "cancel":
+            if let args = call.arguments as? [String: Any], let id = args["progressId"] as? Int {
+                cancelLock.lock()
+                cancelledIds.insert(id)
+                cancelLock.unlock()
+            }
+            result(nil)
         case "setNativeMp3Enabled":
             // Not part of the Dart API: lets the tests and the benchmark
             // compare the native MP3 decoder with AVFoundation.
@@ -132,7 +159,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 return
             }
             let normalization = args["normalization"] as? String ?? "perFile"
-            getWaveform(path: path, numberOfSamples: numberOfSamples, normalization: normalization, result: result)
+            getWaveform(path: path, numberOfSamples: numberOfSamples, normalization: normalization, progress: progress(of: call), result: result)
         case "convertToWavBytes":
             guard let args = call.arguments as? [String: Any],
                   let inputData = args["inputData"] as? FlutterStandardTypedData,
@@ -181,7 +208,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 return
             }
             let normalization = args["normalization"] as? String ?? "perFile"
-            getWaveformBytes(inputData: inputData, formatHint: formatHint, numberOfSamples: numberOfSamples, normalization: normalization, result: result)
+            getWaveformBytes(inputData: inputData, formatHint: formatHint, numberOfSamples: numberOfSamples, normalization: normalization, progress: progress(of: call), result: result)
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -198,11 +225,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(
-                        code: "CONVERSION_ERROR",
-                        message: error.localizedDescription,
-                        details: nil
-                    ))
+                    result(self.flutterError(error, code: "CONVERSION_ERROR"))
                 }
             }
         }
@@ -296,11 +319,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(
-                        code: "CONVERSION_ERROR",
-                        message: error.localizedDescription,
-                        details: nil
-                    ))
+                    result(self.flutterError(error, code: "CONVERSION_ERROR"))
                 }
             }
         }
@@ -405,8 +424,16 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         let expectedSeconds = CMTimeGetSeconds(timeRange.duration)
         let done = DispatchSemaphore(value: 0)
         let queue = DispatchQueue(label: "audio_decoder.m4a")
+        var cancelled = false
         writerInput.requestMediaDataWhenReady(on: queue) {
             while writerInput.isReadyForMoreMediaData {
+                if progress?.isCancelled == true {
+                    cancelled = true
+                    reader.cancelReading()
+                    writerInput.markAsFinished()
+                    done.signal()
+                    return
+                }
                 guard let buffer = readerOutput.copyNextSampleBuffer() else {
                     writerInput.markAsFinished()
                     done.signal()
@@ -426,6 +453,10 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         }
         done.wait()
 
+        if cancelled {
+            writer.cancelWriting()
+            throw CancelledError()
+        }
         if reader.status == .failed {
             writer.cancelWriting()
             throw failure(5, "AVAssetReader failed: \(reader.error?.localizedDescription ?? "unknown")")
@@ -453,11 +484,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(
-                        code: "INFO_ERROR",
-                        message: error.localizedDescription,
-                        details: nil
-                    ))
+                    result(self.flutterError(error, code: "INFO_ERROR"))
                 }
             }
         }
@@ -528,11 +555,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(
-                        code: "TRIM_ERROR",
-                        message: error.localizedDescription,
-                        details: nil
-                    ))
+                    result(self.flutterError(error, code: "TRIM_ERROR"))
                 }
             }
         }
@@ -625,26 +648,22 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
     // MARK: - Get Waveform
 
-    private func getWaveform(path: String, numberOfSamples: Int, normalization: String, result: @escaping FlutterResult) {
+    private func getWaveform(path: String, numberOfSamples: Int, normalization: String, progress: ProgressReporter?, result: @escaping FlutterResult) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let waveform = try self.performGetWaveform(path: path, numberOfSamples: numberOfSamples, normalization: normalization)
+                let waveform = try self.performGetWaveform(path: path, numberOfSamples: numberOfSamples, normalization: normalization, progress: progress)
                 DispatchQueue.main.async {
                     result(waveform)
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(
-                        code: "WAVEFORM_ERROR",
-                        message: error.localizedDescription,
-                        details: nil
-                    ))
+                    result(self.flutterError(error, code: "WAVEFORM_ERROR"))
                 }
             }
         }
     }
 
-    private func performGetWaveform(path: String, numberOfSamples: Int, normalization: String = "perFile") throws -> [Double] {
+    private func performGetWaveform(path: String, numberOfSamples: Int, normalization: String = "perFile", progress: ProgressReporter? = nil) throws -> [Double] {
         // Fail fast on an invalid normalization mode before opening the asset
         // and decoding the PCM samples.
         guard normalization == "perFile" || normalization == "absolute" else {
@@ -657,11 +676,19 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
         let url = URL(fileURLWithPath: path)
         let asset = AVURLAsset(url: url)
+        let expectedSeconds = CMTimeGetSeconds(asset.duration)
 
         if let mp3 = openNativeMp3(path: path, asset: asset) {
             defer { adn_mp3_close(mp3) }
             let accumulator = WaveformAccumulator(numberOfSamples: numberOfSamples)
-            try readNativeMp3(mp3, frameRange: nil) { accumulator.addPcm($0) }
+            let channels = Int(adn_mp3_channels(mp3))
+            let expectedFrames = expectedSeconds * Double(adn_mp3_sample_rate(mp3))
+            var framesRead = 0.0
+            try readNativeMp3(mp3, frameRange: nil) { pcm in
+                accumulator.addPcm(pcm)
+                framesRead += Double(pcm.count / (2 * channels))
+                try progress?.update(expectedFrames > 0 ? framesRead / expectedFrames : 0)
+            }
             return accumulator.build(normalization: normalization)
         }
 
@@ -696,6 +723,11 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         // track never has to be held in memory (#49).
         let accumulator = WaveformAccumulator(numberOfSamples: numberOfSamples)
         while let sampleBuffer = trackOutput.copyNextSampleBuffer() {
+            try progress?.checkCancelled()
+            if expectedSeconds > 0 {
+                let end = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(sampleBuffer), CMSampleBufferGetDuration(sampleBuffer))
+                progress?.report(CMTimeGetSeconds(end) / expectedSeconds)
+            }
             if let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) {
                 let length = CMBlockBufferGetDataLength(blockBuffer)
                 var data = Data(count: length)
@@ -751,7 +783,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(code: "CONVERSION_ERROR", message: error.localizedDescription, details: nil))
+                    result(self.flutterError(error, code: "CONVERSION_ERROR"))
                 }
             }
         }
@@ -773,7 +805,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(code: "CONVERSION_ERROR", message: error.localizedDescription, details: nil))
+                    result(self.flutterError(error, code: "CONVERSION_ERROR"))
                 }
             }
         }
@@ -792,7 +824,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(code: "INFO_ERROR", message: error.localizedDescription, details: nil))
+                    result(self.flutterError(error, code: "INFO_ERROR"))
                 }
             }
         }
@@ -814,26 +846,26 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(code: "TRIM_ERROR", message: error.localizedDescription, details: nil))
+                    result(self.flutterError(error, code: "TRIM_ERROR"))
                 }
             }
         }
     }
 
-    private func getWaveformBytes(inputData: FlutterStandardTypedData, formatHint: String, numberOfSamples: Int, normalization: String, result: @escaping FlutterResult) {
+    private func getWaveformBytes(inputData: FlutterStandardTypedData, formatHint: String, numberOfSamples: Int, normalization: String, progress: ProgressReporter?, result: @escaping FlutterResult) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let tempInputURL = try self.writeTempInput(data: inputData, formatHint: formatHint)
                 defer {
                     try? FileManager.default.removeItem(at: tempInputURL)
                 }
-                let waveform = try self.performGetWaveform(path: tempInputURL.path, numberOfSamples: numberOfSamples, normalization: normalization)
+                let waveform = try self.performGetWaveform(path: tempInputURL.path, numberOfSamples: numberOfSamples, normalization: normalization, progress: progress)
                 DispatchQueue.main.async {
                     result(waveform)
                 }
             } catch {
                 DispatchQueue.main.async {
-                    result(FlutterError(code: "WAVEFORM_ERROR", message: error.localizedDescription, details: nil))
+                    result(self.flutterError(error, code: "WAVEFORM_ERROR"))
                 }
             }
         }
@@ -880,6 +912,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
         var totalPcmBytes: Int64 = 0
         while let sampleBuffer = trackOutput.copyNextSampleBuffer() {
+            try progress?.checkCancelled()
             if let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) {
                 let length = CMBlockBufferGetDataLength(blockBuffer)
                 var chunk = Data(count: length)
@@ -1032,6 +1065,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             let count = adn_converter_process(
                 converter, pcm.baseAddress!.assumingMemoryBound(to: UInt8.self), pcm.count, &out)
             try write(count, out)
+            try progress?.checkCancelled()
             if expectedFrames > 0 {
                 framesRead += Double(pcm.count / (2 * sourceChannels))
                 progress?.report(framesRead / expectedFrames)
@@ -1255,17 +1289,42 @@ struct M4aOptions {
     }
 }
 
+/// Thrown inside a call that Dart cancelled.
+struct CancelledError: Error {}
+
 /// Reports the progress of one call on the progress event channel, at most
-/// once per percent.
+/// once per percent, and tells whether Dart cancelled the call.
 final class ProgressReporter {
     private let id: Int
     private weak var plugin: AudioDecoderPlugin?
     private var lastPercent = -1
+    private var cancelled = false
     private let lock = NSLock()
 
     init(id: Int, plugin: AudioDecoderPlugin) {
         self.id = id
         self.plugin = plugin
+    }
+
+    /// Whether Dart cancelled the call.
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if !cancelled, plugin?.takeCancel(id) == true {
+            cancelled = true
+        }
+        return cancelled
+    }
+
+    /// Throws [CancelledError] once Dart cancelled the call.
+    func checkCancelled() throws {
+        if isCancelled { throw CancelledError() }
+    }
+
+    /// Checks for a cancel, then reports [fraction].
+    func update(_ fraction: Double) throws {
+        try checkCancelled()
+        report(fraction)
     }
 
     func report(_ fraction: Double) {

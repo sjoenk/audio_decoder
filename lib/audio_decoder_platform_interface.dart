@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
+import 'audio_cancel_token.dart';
 import 'audio_decoder_method_channel.dart';
 import 'audio_format.dart';
 import 'audio_info.dart';
@@ -50,10 +51,15 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
   }
 
   /// Returns [numberOfSamples] amplitudes in the range 0.0–1.0 for the file at [path].
+  ///
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   Future<List<double>> getWaveform(
     String path,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
     throw UnimplementedError('getWaveform() has not been implemented.');
   }
@@ -81,25 +87,33 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
   }
 
   /// Returns [numberOfSamples] amplitudes in the range 0.0–1.0 for [inputData].
+  ///
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   Future<List<double>> getWaveformBytes(
     Uint8List inputData,
     String formatHint,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
     throw UnimplementedError('getWaveformBytes() has not been implemented.');
   }
 
-  // The methods below back the API added in 0.9.2. Their default
-  // implementations call the methods above, so a platform implementation
-  // written for an earlier version keeps working, without progress reports
-  // and M4A settings.
+  // The methods below back the API added in 0.9.2. The default
+  // implementations of convertTo and convertToBytes call the methods above,
+  // without progress reports, cancelling and M4A settings; trim and
+  // trimBytes have no default. The public `AudioDecoder.convertToWav`,
+  // `convertToM4a` and their bytes versions call `convertTo` and
+  // `convertToBytes`.
 
   /// Converts the file at [inputPath] to [format] at [outputPath] and returns
   /// [outputPath].
   ///
   /// [bitDepth] only applies to WAV and [bitRate] only to M4A. [onProgress]
-  /// receives the progress from 0.0 to 1.0.
+  /// receives the progress from 0.0 to 1.0, and [cancelToken] can cancel the
+  /// call.
   Future<String> convertTo(
     String inputPath,
     String outputPath, {
@@ -109,6 +123,7 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     int? bitDepth,
     int? bitRate,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
     switch (format) {
       case AudioFormat.wav:
@@ -124,7 +139,8 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
   /// Converts [inputData] to [format] and returns the encoded bytes.
   ///
   /// [bitDepth] and [includeHeader] only apply to WAV and [bitRate] only to
-  /// M4A. [onProgress] receives the progress from 0.0 to 1.0.
+  /// M4A. [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   Future<Uint8List> convertToBytes(
     Uint8List inputData,
     String formatHint, {
@@ -135,6 +151,7 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     bool includeHeader = true,
     int? bitRate,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
     switch (format) {
       case AudioFormat.wav:
@@ -157,20 +174,23 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
   /// Writes the range [start]–[end] of [inputPath] to [outputPath], in the
   /// format given by its extension, and returns [outputPath].
   ///
-  /// [onProgress] receives the progress from 0.0 to 1.0.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   Future<String> trim(
     String inputPath,
     String outputPath,
     Duration start,
     Duration end, {
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
     throw UnimplementedError('trim() has not been implemented.');
   }
 
   /// Returns the range [start]–[end] of [inputData], encoded as [outputFormat].
   ///
-  /// [onProgress] receives the progress from 0.0 to 1.0.
+  /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
+  /// can cancel the call.
   Future<Uint8List> trimBytes(
     Uint8List inputData,
     String formatHint,
@@ -178,6 +198,7 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     Duration end, {
     AudioFormat outputFormat = AudioFormat.wav,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
     throw UnimplementedError('trimBytes() has not been implemented.');
   }

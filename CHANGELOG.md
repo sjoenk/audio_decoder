@@ -1,6 +1,6 @@
 ## 1.0.0
 
-The first stable release. It removes the names that 0.9.2 deprecated, and the old trim methods of the platform interface. Nothing else changes: if your code builds on 0.9.2 without deprecation warnings, it builds on 1.0.0 unchanged. From here on, breaking changes only come with a new major version.
+The first stable release. It removes the names that 0.9.2 deprecated, and the old trim methods of the platform interface. Nothing else changes: if your code builds on 0.9.2 or 0.9.3 without deprecation warnings, it builds on 1.0.0 unchanged. From here on, breaking changes only come with a new major version.
 
 **Breaking changes**
 
@@ -16,6 +16,31 @@ The first stable release. It removes the names that 0.9.2 deprecated, and the ol
 * `AudioDecoderPlatform.trimAudio` and `AudioDecoderPlatform.trimAudioBytes` are removed. Override `trim` and `trimBytes` instead; `trimBytes` takes an `AudioFormat` instead of the strings `'wav'` and `'m4a'`.
 * `trim` and `trimBytes` now throw `UnimplementedError` by default, like the other methods, instead of calling the removed methods.
 * The method channel to native code is unchanged.
+
+## 0.9.3
+
+Nothing breaks for apps in this release. Platform implementations that extend `AudioDecoderPlatform` need a small change; see below.
+
+**New**
+
+* **Cancel a running call.** Every conversion, trim and waveform method takes a `cancelToken`. Calling `AudioCancelToken.cancel()` stops the call, which then fails with an `AudioDecoderException` whose `isCancelled` is true (code `CANCELLED`), and removes a file it was writing. A token that is already cancelled fails the call before it starts. On web the browser cannot stop decoding, so the call fails once decoding is done.
+* **Progress for every long-running method.** `getWaveform`, `getWaveformBytes`, `convertToWav`, `convertToM4a`, `convertToWavBytes` and `convertToM4aBytes` take an `onProgress` callback too, like `convertTo`, `trim` and their bytes versions since 0.9.2.
+
+**Improvements**
+
+* iOS and macOS: the Swift package depends on Flutter's `FlutterFramework` package, as Flutter 3.41 and later expect, so Flutter no longer warns about it and the plugin builds after the Flutter framework.
+* Linux: a cancel also stops the AAC encoder of an M4A conversion.
+* The example app has a "Progress & cancel" section: three minutes of audio converted to M4A with `convertTo`, with the progress and a Cancel button.
+* The README and API documentation cover progress, cancelling and the format settings.
+
+**For platform implementations**
+
+If you do not extend `AudioDecoderPlatform` yourself, nothing here affects you.
+
+* `getWaveform` and `getWaveformBytes` take `onProgress` and `cancelToken`, and `convertTo`, `convertToBytes`, `trim` and `trimBytes` take `cancelToken`. An override has to add these named parameters.
+* `AudioDecoder.convertToWav`, `convertToM4a` and their bytes versions now call `convertTo` and `convertToBytes`, whose default implementations still call the old methods.
+* Native code gets a `cancel` call with the `progressId` of the call to stop, and answers a stopped call with the error code `CANCELLED`.
+* 1.0.0 will also remove `trimAudio` and `trimAudioBytes` from `AudioDecoderPlatform`. Override `trim` and `trimBytes` instead.
 
 ## 0.9.2
 
