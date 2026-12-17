@@ -6,6 +6,7 @@
 #include <mfreadwrite.h>
 #include <mferror.h>
 
+#include <flutter/event_stream_handler_functions.h>
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <stdexcept>
 
 #pragma comment(lib, "mfplat.lib")
@@ -79,6 +81,20 @@ private:
 /// source reader has been configured — after which every decoded buffer can be
 /// handed to WriteChunk() directly, so the audio never has to be buffered in
 /// full.
+/// The AAC encoder of Media Foundation only accepts these average byte
+/// rates; returns the one nearest to bitRate (bits per second).
+static UINT32 SupportedAacBytesPerSecond(int bitRate) {
+    static constexpr UINT32 kRates[] = {12000, 16000, 20000, 24000};
+    const int64_t wanted = static_cast<int64_t>(bitRate) / 8;
+    UINT32 best = kRates[0];
+    for (UINT32 rate : kRates) {
+        if (std::llabs(static_cast<int64_t>(rate) - wanted) < std::llabs(static_cast<int64_t>(best) - wanted)) {
+            best = rate;
+        }
+    }
+    return best;
+}
+
 class M4aStreamWriter {
 public:
     explicit M4aStreamWriter(const std::string& outputPath)
@@ -91,7 +107,9 @@ public:
     M4aStreamWriter(const M4aStreamWriter&) = delete;
     M4aStreamWriter& operator=(const M4aStreamWriter&) = delete;
 
-    void Begin(uint32_t sampleRate, uint32_t channels) {
+    /// Begin with the PCM format; bitRate is rounded to the nearest rate the
+    /// Media Foundation AAC encoder supports (96, 128, 160 or 192 kbps).
+    void Begin(uint32_t sampleRate, uint32_t channels, int bitRate = 128000) {
         if (sampleRate == 0 || channels == 0) {
             throw std::runtime_error("Input reports an unusable PCM format");
         }
@@ -111,13 +129,16 @@ public:
         pAacType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, sampleRate);
         pAacType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, channels);
         pAacType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-        pAacType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 128000 / 8);
+        pAacType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SupportedAacBytesPerSecond(bitRate));
 
         hr = pWriter_->AddStream(pAacType, &streamIndex_);
         pAacType->Release();
         if (FAILED(hr)) {
             Release();
-            throw std::runtime_error("Failed to add AAC stream");
+            throw std::runtime_error(
+                "Failed to add AAC stream (" + std::to_string(sampleRate) + " Hz, " +
+                std::to_string(channels) + " channels; the Windows AAC encoder "
+                "supports 44100 or 48000 Hz and 1, 2 or 6 channels)");
         }
 
         IMFMediaType* pInputType = nullptr;
@@ -393,6 +414,27 @@ void AudioDecoderPlugin::RegisterWithRegistrar(
 
     auto plugin = std::make_unique<AudioDecoderPlugin>();
 
+    plugin->progressChannel_ =
+        std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(
+            registrar->messenger(), "audio_decoder/progress",
+            &flutter::StandardMethodCodec::GetInstance());
+    plugin->progressChannel_->SetStreamHandler(
+        std::make_unique<flutter::StreamHandlerFunctions<flutter::EncodableValue>>(
+            [plugin_pointer = plugin.get()](
+                const flutter::EncodableValue* arguments,
+                std::unique_ptr<flutter::EventSink<flutter::EncodableValue>>&& events)
+                -> std::unique_ptr<flutter::StreamHandlerError<flutter::EncodableValue>> {
+                std::lock_guard<std::mutex> lock(plugin_pointer->progressMutex_);
+                plugin_pointer->progressSink_ = std::move(events);
+                return nullptr;
+            },
+            [plugin_pointer = plugin.get()](const flutter::EncodableValue* arguments)
+                -> std::unique_ptr<flutter::StreamHandlerError<flutter::EncodableValue>> {
+                std::lock_guard<std::mutex> lock(plugin_pointer->progressMutex_);
+                plugin_pointer->progressSink_.reset();
+                return nullptr;
+            }));
+
     channel->SetMethodCallHandler(
         [plugin_pointer = plugin.get()](const auto &call, auto result) {
             plugin_pointer->HandleMethodCall(call, std::move(result));
@@ -404,6 +446,32 @@ void AudioDecoderPlugin::RegisterWithRegistrar(
 AudioDecoderPlugin::AudioDecoderPlugin() {}
 
 AudioDecoderPlugin::~AudioDecoderPlugin() {}
+
+AudioDecoderPlugin::ProgressFn AudioDecoderPlugin::ProgressOf(const flutter::EncodableMap* args) {
+    if (!args) return nullptr;
+    auto it = args->find(flutter::EncodableValue("progressId"));
+    if (it == args->end()) return nullptr;
+    int64_t id;
+    if (const auto* id32 = std::get_if<int32_t>(&it->second)) {
+        id = *id32;
+    } else if (const auto* id64 = std::get_if<int64_t>(&it->second)) {
+        id = *id64;
+    } else {
+        return nullptr;
+    }
+    auto lastPercent = std::make_shared<int>(-1);
+    return [this, id, lastPercent](double fraction) {
+        int percent = static_cast<int>((std::clamp)(fraction, 0.0, 1.0) * 100);
+        if (percent <= *lastPercent) return;
+        *lastPercent = percent;
+        std::lock_guard<std::mutex> lock(progressMutex_);
+        if (!progressSink_) return;
+        progressSink_->Success(flutter::EncodableValue(flutter::EncodableMap{
+            {flutter::EncodableValue("id"), flutter::EncodableValue(id)},
+            {flutter::EncodableValue("progress"), flutter::EncodableValue(percent / 100.0)},
+        }));
+    };
+}
 
 void AudioDecoderPlugin::HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue> &method_call,
@@ -435,9 +503,10 @@ void AudioDecoderPlugin::HandleMethodCall(
 
         auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-        std::thread([this, inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth, shared_result]() {
+        ProgressFn onProgress = ProgressOf(args);
+        std::thread([this, inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth, onProgress, shared_result]() {
             try {
-                std::string output = ConvertToWav(inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth);
+                std::string output = ConvertToWav(inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth, onProgress);
                 shared_result->Success(flutter::EncodableValue(output));
             } catch (const std::exception& e) {
                 shared_result->Error("CONVERSION_ERROR", e.what());
@@ -460,9 +529,17 @@ void AudioDecoderPlugin::HandleMethodCall(
 
         auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-        std::thread([this, inputPath, outputPath, shared_result]() {
+        int targetSampleRate = -1, targetChannels = -1, bitRate = 128000;
+        auto srIt = args->find(flutter::EncodableValue("sampleRate"));
+        if (srIt != args->end()) targetSampleRate = std::get<int32_t>(srIt->second);
+        auto chIt = args->find(flutter::EncodableValue("channels"));
+        if (chIt != args->end()) targetChannels = std::get<int32_t>(chIt->second);
+        auto brIt = args->find(flutter::EncodableValue("bitRate"));
+        if (brIt != args->end()) bitRate = std::get<int32_t>(brIt->second);
+        ProgressFn onProgress = ProgressOf(args);
+        std::thread([this, inputPath, outputPath, targetSampleRate, targetChannels, bitRate, onProgress, shared_result]() {
             try {
-                std::string output = ConvertToM4a(inputPath, outputPath);
+                std::string output = ConvertToM4a(inputPath, outputPath, targetSampleRate, targetChannels, bitRate, onProgress);
                 shared_result->Success(flutter::EncodableValue(output));
             } catch (const std::exception& e) {
                 shared_result->Error("CONVERSION_ERROR", e.what());
@@ -513,9 +590,10 @@ void AudioDecoderPlugin::HandleMethodCall(
 
         auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-        std::thread([this, inputPath, outputPath, startMs, endMs, shared_result]() {
+        ProgressFn onProgress = ProgressOf(args);
+        std::thread([this, inputPath, outputPath, startMs, endMs, onProgress, shared_result]() {
             try {
-                std::string output = TrimAudio(inputPath, outputPath, startMs, endMs);
+                std::string output = TrimAudio(inputPath, outputPath, startMs, endMs, onProgress);
                 shared_result->Success(flutter::EncodableValue(output));
             } catch (const std::exception& e) {
                 shared_result->Error("TRIM_ERROR", e.what());
@@ -582,12 +660,13 @@ void AudioDecoderPlugin::HandleMethodCall(
 
         auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-        std::thread([this, inputData = std::move(inputData), formatHint, targetSampleRate, targetChannels, targetBitDepth, includeHeader, shared_result]() {
+        ProgressFn onProgress = ProgressOf(args);
+        std::thread([this, inputData = std::move(inputData), formatHint, targetSampleRate, targetChannels, targetBitDepth, includeHeader, onProgress, shared_result]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 std::string tempOutput = WriteTempFile({}, "wav");
                 try {
-                    ConvertToWav(tempInput, tempOutput, targetSampleRate, targetChannels, targetBitDepth);
+                    ConvertToWav(tempInput, tempOutput, targetSampleRate, targetChannels, targetBitDepth, onProgress);
                     auto outputBytes = ReadAndDeleteFile(tempOutput);
                     DeleteFileW(Utf8ToWide(tempInput).c_str());
                     // Strip the WAV header to return raw PCM.
@@ -621,12 +700,20 @@ void AudioDecoderPlugin::HandleMethodCall(
 
         auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-        std::thread([this, inputData = std::move(inputData), formatHint, shared_result]() {
+        int targetSampleRate = -1, targetChannels = -1, bitRate = 128000;
+        auto srIt = args->find(flutter::EncodableValue("sampleRate"));
+        if (srIt != args->end()) targetSampleRate = std::get<int32_t>(srIt->second);
+        auto chIt = args->find(flutter::EncodableValue("channels"));
+        if (chIt != args->end()) targetChannels = std::get<int32_t>(chIt->second);
+        auto brIt = args->find(flutter::EncodableValue("bitRate"));
+        if (brIt != args->end()) bitRate = std::get<int32_t>(brIt->second);
+        ProgressFn onProgress = ProgressOf(args);
+        std::thread([this, inputData = std::move(inputData), formatHint, targetSampleRate, targetChannels, bitRate, onProgress, shared_result]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 std::string tempOutput = WriteTempFile({}, "m4a");
                 try {
-                    ConvertToM4a(tempInput, tempOutput);
+                    ConvertToM4a(tempInput, tempOutput, targetSampleRate, targetChannels, bitRate, onProgress);
                     auto outputBytes = ReadAndDeleteFile(tempOutput);
                     DeleteFileW(Utf8ToWide(tempInput).c_str());
                     shared_result->Success(flutter::EncodableValue(outputBytes));
@@ -695,12 +782,13 @@ void AudioDecoderPlugin::HandleMethodCall(
 
         auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-        std::thread([this, inputData = std::move(inputData), formatHint, startMs, endMs, outputFormat, shared_result]() {
+        ProgressFn onProgress = ProgressOf(args);
+        std::thread([this, inputData = std::move(inputData), formatHint, startMs, endMs, outputFormat, onProgress, shared_result]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 std::string tempOutput = WriteTempFile({}, outputFormat);
                 try {
-                    TrimAudio(tempInput, tempOutput, startMs, endMs);
+                    TrimAudio(tempInput, tempOutput, startMs, endMs, onProgress);
                     auto outputBytes = ReadAndDeleteFile(tempOutput);
                     DeleteFileW(Utf8ToWide(tempInput).c_str());
                     shared_result->Success(flutter::EncodableValue(outputBytes));
@@ -765,7 +853,8 @@ AudioDecoderPlugin::PcmInfo AudioDecoderPlugin::DecodeToPcmStream(
     const std::function<void(const uint8_t*, size_t)>& onChunk,
     int64_t startMs, int64_t endMs,
     int targetSampleRate, int targetChannels, int targetBitDepth,
-    const std::function<void(const PcmInfo&)>& onFormat) {
+    const std::function<void(const PcmInfo&)>& onFormat,
+    const ProgressFn& onProgress) {
 
     MFSession session;
     if (!session.IsInitialized()) {
@@ -866,6 +955,22 @@ AudioDecoderPlugin::PcmInfo AudioDecoderPlugin::DecodeToPcmStream(
     int64_t bytesWritten = 0;
     int64_t startSkipBytes = (canWindow && startMs > 0) ? -1 : 0;
 
+    // How many output bytes to expect, for progress: the window, or the rest
+    // of the source after the start when it is shorter or open-ended.
+    int64_t expectedBytes = -1;
+    if (onProgress && canWindow) {
+        PROPVARIANT durationVar;
+        PropVariantInit(&durationVar);
+        if (SUCCEEDED(pReader->GetPresentationAttribute(
+                (DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &durationVar))) {
+            const int64_t durationMs = static_cast<int64_t>(durationVar.uhVal.QuadPart) / kHnsPerMs;
+            const int64_t restBytes =
+                (std::max)(int64_t{0}, durationMs - windowStartMs) * bytesPerSec / 1000;
+            expectedBytes = (maxBytes >= 0) ? (std::min)(maxBytes, restBytes) : restBytes;
+        }
+        PropVariantClear(&durationVar);
+    }
+
     try {
         while (true) {
             DWORD flags = 0;
@@ -923,6 +1028,9 @@ AudioDecoderPlugin::PcmInfo AudioDecoderPlugin::DecodeToPcmStream(
                             try {
                                 onChunk(pAudioData + offset, toWrite);
                                 bytesWritten += toWrite;
+                                if (onProgress && expectedBytes > 0) {
+                                    onProgress(static_cast<double>(bytesWritten) / expectedBytes);
+                                }
                             } catch (...) {
                                 pBuffer->Unlock();
                                 pBuffer->Release();
@@ -949,7 +1057,8 @@ AudioDecoderPlugin::PcmInfo AudioDecoderPlugin::DecodeToPcmStream(
 AudioDecoderPlugin::PcmInfo AudioDecoderPlugin::StreamPcmToWav(
     const std::string& inputPath, const std::string& outputPath,
     int64_t startMs, int64_t endMs,
-    int targetSampleRate, int targetChannels, int targetBitDepth) {
+    int targetSampleRate, int targetChannels, int targetBitDepth,
+    const ProgressFn& onProgress) {
 
     std::wstring wOutputPath = Utf8ToWide(outputPath);
     std::fstream file(wOutputPath,
@@ -974,7 +1083,8 @@ AudioDecoderPlugin::PcmInfo AudioDecoderPlugin::StreamPcmToWav(
                     throw std::runtime_error("WAV output exceeds maximum size (~4 GB)");
                 }
             },
-            startMs, endMs, targetSampleRate, targetChannels, targetBitDepth);
+            startMs, endMs, targetSampleRate, targetChannels, targetBitDepth,
+            nullptr, onProgress);
     } catch (...) {
         file.close();
         DeleteFileW(wOutputPath.c_str());
@@ -1002,132 +1112,51 @@ AudioDecoderPlugin::PcmInfo AudioDecoderPlugin::StreamPcmToWav(
 
 std::string AudioDecoderPlugin::ConvertToWav(
     const std::string& inputPath, const std::string& outputPath,
-    int targetSampleRate, int targetChannels, int targetBitDepth) {
+    int targetSampleRate, int targetChannels, int targetBitDepth,
+    const ProgressFn& onProgress) {
 
     StreamPcmToWav(inputPath, outputPath, -1, -1,
-                   targetSampleRate, targetChannels, targetBitDepth);
+                   targetSampleRate, targetChannels, targetBitDepth, onProgress);
     return outputPath;
 }
 
 std::string AudioDecoderPlugin::ConvertToM4a(
-    const std::string& inputPath, const std::string& outputPath) {
+    const std::string& inputPath, const std::string& outputPath,
+    int targetSampleRate, int targetChannels, int bitRate,
+    const ProgressFn& onProgress) {
 
+    // The PCM is fed to the sink writer chunk by chunk while the source
+    // reader is still decoding, so peak memory does not grow with the
+    // duration (#49).
     MFSession session;
     if (!session.IsInitialized()) {
         throw std::runtime_error("Failed to initialize Media Foundation");
     }
 
-    std::wstring wInputPath = Utf8ToWide(inputPath);
-    std::wstring wOutputPath = Utf8ToWide(outputPath);
-
-    DeleteFileW(wOutputPath.c_str());
-
-    IMFSourceReader* pReader = nullptr;
-    HRESULT hr = MFCreateSourceReaderFromURL(wInputPath.c_str(), nullptr, &pReader);
-    if (FAILED(hr)) {
-        throw std::runtime_error("Failed to create source reader for input file");
+    M4aStreamWriter writer(outputPath);
+    int64_t bytesWritten = 0;
+    try {
+        DecodeToPcmStream(inputPath,
+            [&](const uint8_t* data, size_t size) {
+                writer.WriteChunk(data, size);
+                bytesWritten += static_cast<int64_t>(size);
+            },
+            -1, -1, targetSampleRate, targetChannels, 16,
+            [&](const PcmInfo& info) {
+                writer.Begin(info.sampleRate, info.channels, bitRate);
+            },
+            onProgress);
+    } catch (...) {
+        writer.Abort();
+        throw;
     }
 
-    IMFMediaType* pPcmType = nullptr;
-    MFCreateMediaType(&pPcmType);
-    pPcmType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-    pPcmType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-    pPcmType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-
-    hr = pReader->SetCurrentMediaType(
-        (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, pPcmType);
-    pPcmType->Release();
-
-    if (FAILED(hr)) {
-        pReader->Release();
-        throw std::runtime_error("Failed to set PCM output type on source reader");
+    if (bytesWritten == 0) {
+        writer.Abort();
+        throw std::runtime_error("No audio data decoded");
     }
 
-    IMFMediaType* pReaderOutputType = nullptr;
-    pReader->GetCurrentMediaType(
-        (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &pReaderOutputType);
-
-    UINT32 sampleRate = 0, channels = 0;
-    pReaderOutputType->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sampleRate);
-    pReaderOutputType->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
-    pReaderOutputType->Release();
-
-    IMFSinkWriter* pWriter = nullptr;
-    hr = MFCreateSinkWriterFromURL(wOutputPath.c_str(), nullptr, nullptr, &pWriter);
-    if (FAILED(hr)) {
-        pReader->Release();
-        throw std::runtime_error("Failed to create sink writer for output file");
-    }
-
-    IMFMediaType* pAacType = nullptr;
-    MFCreateMediaType(&pAacType);
-    pAacType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-    pAacType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
-    pAacType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, sampleRate);
-    pAacType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, channels);
-    pAacType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-    pAacType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 128000 / 8);
-
-    DWORD writerStreamIndex = 0;
-    hr = pWriter->AddStream(pAacType, &writerStreamIndex);
-    pAacType->Release();
-
-    if (FAILED(hr)) {
-        pWriter->Release();
-        pReader->Release();
-        throw std::runtime_error("Failed to add AAC stream to sink writer");
-    }
-
-    IMFMediaType* pInputType = nullptr;
-    MFCreateMediaType(&pInputType);
-    pInputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-    pInputType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-    pInputType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, sampleRate);
-    pInputType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, channels);
-    pInputType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-    pInputType->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 2);
-    pInputType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sampleRate * channels * 2);
-
-    hr = pWriter->SetInputMediaType(writerStreamIndex, pInputType, nullptr);
-    pInputType->Release();
-
-    if (FAILED(hr)) {
-        pWriter->Release();
-        pReader->Release();
-        throw std::runtime_error("Failed to set input media type on sink writer");
-    }
-
-    hr = pWriter->BeginWriting();
-    if (FAILED(hr)) {
-        pWriter->Release();
-        pReader->Release();
-        throw std::runtime_error("Failed to begin writing");
-    }
-
-    while (true) {
-        DWORD flags = 0;
-        IMFSample* pSample = nullptr;
-        hr = pReader->ReadSample(
-            (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-            0, nullptr, &flags, nullptr, &pSample);
-
-        if (FAILED(hr)) break;
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
-            if (pSample) pSample->Release();
-            break;
-        }
-
-        if (pSample) {
-            hr = pWriter->WriteSample(writerStreamIndex, pSample);
-            pSample->Release();
-            if (FAILED(hr)) break;
-        }
-    }
-
-    pWriter->Finalize();
-    pWriter->Release();
-    pReader->Release();
-
+    writer.Finish();
     return outputPath;
 }
 
@@ -1211,7 +1240,7 @@ flutter::EncodableMap AudioDecoderPlugin::GetAudioInfo(const std::string& path) 
 
 std::string AudioDecoderPlugin::TrimAudio(
     const std::string& inputPath, const std::string& outputPath,
-    int64_t startMs, int64_t endMs) {
+    int64_t startMs, int64_t endMs, const ProgressFn& onProgress) {
 
     std::string ext = outputPath.substr(outputPath.find_last_of('.') + 1);
     std::transform(ext.begin(), ext.end(), ext.begin(),
@@ -1239,7 +1268,8 @@ std::string AudioDecoderPlugin::TrimAudio(
                 startMs, endMs, -1, -1, -1,
                 [&](const PcmInfo& info) {
                     writer.Begin(info.sampleRate, info.channels);
-                });
+                },
+                onProgress);
         } catch (...) {
             writer.Abort();
             throw;
@@ -1252,7 +1282,7 @@ std::string AudioDecoderPlugin::TrimAudio(
 
         writer.Finish();
     } else {
-        StreamPcmToWav(inputPath, outputPath, startMs, endMs);
+        StreamPcmToWav(inputPath, outputPath, startMs, endMs, -1, -1, -1, onProgress);
     }
 
     return outputPath;

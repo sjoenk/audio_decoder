@@ -10,7 +10,12 @@ import AVFoundation
 import audio_decoder_native
 #endif
 
-public class AudioDecoderPlugin: NSObject, FlutterPlugin {
+public class AudioDecoderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
+    /// Sink of the "audio_decoder/progress" event channel; only touched on
+    /// the main thread.
+    fileprivate var progressSink: FlutterEventSink?
+
+
     /// Standard RIFF/WAV header size in bytes (no extra chunks).
     private static let wavHeaderSize = 44
     /// Maximum PCM data size for a valid WAV file (~4 GB).
@@ -35,6 +40,24 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         )
         let instance = AudioDecoderPlugin()
         registrar.addMethodCallDelegate(instance, channel: channel)
+        let progressChannel = FlutterEventChannel(name: "audio_decoder/progress", binaryMessenger: messenger)
+        progressChannel.setStreamHandler(instance)
+    }
+
+    public func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+        progressSink = events
+        return nil
+    }
+
+    public func onCancel(withArguments arguments: Any?) -> FlutterError? {
+        progressSink = nil
+        return nil
+    }
+
+    /// Progress reporter for the call, from its "progressId" argument.
+    private func progress(of call: FlutterMethodCall) -> ProgressReporter? {
+        guard let args = call.arguments as? [String: Any], let id = args["progressId"] as? Int else { return nil }
+        return ProgressReporter(id: id, plugin: self)
     }
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -59,11 +82,11 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
             let sampleRate = args["sampleRate"] as? Int
             let channels = args["channels"] as? Int
             let bitDepth = args["bitDepth"] as? Int
-            convertToWav(inputPath: inputPath, outputPath: outputPath, sampleRate: sampleRate, channels: channels, bitDepth: bitDepth, result: result)
+            convertToWav(inputPath: inputPath, outputPath: outputPath, sampleRate: sampleRate, channels: channels, bitDepth: bitDepth, progress: progress(of: call), result: result)
         case "convertToM4a":
-            guard let args = call.arguments as? [String: String],
-                  let inputPath = args["inputPath"],
-                  let outputPath = args["outputPath"] else {
+            guard let args = call.arguments as? [String: Any],
+                  let inputPath = args["inputPath"] as? String,
+                  let outputPath = args["outputPath"] as? String else {
                 result(FlutterError(
                     code: "INVALID_ARGUMENTS",
                     message: "inputPath and outputPath are required",
@@ -71,7 +94,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                 ))
                 return
             }
-            convertToM4a(inputPath: inputPath, outputPath: outputPath, result: result)
+            convertToM4a(inputPath: inputPath, outputPath: outputPath, options: M4aOptions(args), progress: progress(of: call), result: result)
         case "getAudioInfo":
             guard let args = call.arguments as? [String: String],
                   let path = args["path"] else {
@@ -96,7 +119,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                 ))
                 return
             }
-            trimAudio(inputPath: inputPath, outputPath: outputPath, startMs: startMs, endMs: endMs, result: result)
+            trimAudio(inputPath: inputPath, outputPath: outputPath, startMs: startMs, endMs: endMs, progress: progress(of: call), result: result)
         case "getWaveform":
             guard let args = call.arguments as? [String: Any],
                   let path = args["path"] as? String,
@@ -121,7 +144,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
             let channels = args["channels"] as? Int
             let bitDepth = args["bitDepth"] as? Int
             let includeHeader = args["includeHeader"] as? Bool ?? true
-            convertToWavBytes(inputData: inputData, formatHint: formatHint, sampleRate: sampleRate, channels: channels, bitDepth: bitDepth, includeHeader: includeHeader, result: result)
+            convertToWavBytes(inputData: inputData, formatHint: formatHint, sampleRate: sampleRate, channels: channels, bitDepth: bitDepth, includeHeader: includeHeader, progress: progress(of: call), result: result)
         case "convertToM4aBytes":
             guard let args = call.arguments as? [String: Any],
                   let inputData = args["inputData"] as? FlutterStandardTypedData,
@@ -129,7 +152,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                 result(FlutterError(code: "INVALID_ARGUMENTS", message: "inputData and formatHint are required", details: nil))
                 return
             }
-            convertToM4aBytes(inputData: inputData, formatHint: formatHint, result: result)
+            convertToM4aBytes(inputData: inputData, formatHint: formatHint, options: M4aOptions(args), progress: progress(of: call), result: result)
         case "getAudioInfoBytes":
             guard let args = call.arguments as? [String: Any],
                   let inputData = args["inputData"] as? FlutterStandardTypedData,
@@ -148,7 +171,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                 return
             }
             let outputFormat = args["outputFormat"] as? String ?? "wav"
-            trimAudioBytes(inputData: inputData, formatHint: formatHint, startMs: startMs, endMs: endMs, outputFormat: outputFormat, result: result)
+            trimAudioBytes(inputData: inputData, formatHint: formatHint, startMs: startMs, endMs: endMs, outputFormat: outputFormat, progress: progress(of: call), result: result)
         case "getWaveformBytes":
             guard let args = call.arguments as? [String: Any],
                   let inputData = args["inputData"] as? FlutterStandardTypedData,
@@ -166,10 +189,10 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
 
     // MARK: - Convert to WAV
 
-    private func convertToWav(inputPath: String, outputPath: String, sampleRate: Int?, channels: Int?, bitDepth: Int?, result: @escaping FlutterResult) {
+    private func convertToWav(inputPath: String, outputPath: String, sampleRate: Int?, channels: Int?, bitDepth: Int?, progress: ProgressReporter?, result: @escaping FlutterResult) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try self.performConversion(inputPath: inputPath, outputPath: outputPath, targetSampleRate: sampleRate, targetChannels: channels, targetBitDepth: bitDepth)
+                try self.performConversion(inputPath: inputPath, outputPath: outputPath, targetSampleRate: sampleRate, targetChannels: channels, targetBitDepth: bitDepth, progress: progress)
                 DispatchQueue.main.async {
                     result(outputPath)
                 }
@@ -185,7 +208,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         }
     }
 
-    private func performConversion(inputPath: String, outputPath: String, targetSampleRate: Int? = nil, targetChannels: Int? = nil, targetBitDepth: Int? = nil) throws {
+    private func performConversion(inputPath: String, outputPath: String, targetSampleRate: Int? = nil, targetChannels: Int? = nil, targetBitDepth: Int? = nil, progress: ProgressReporter? = nil) throws {
         let inputURL = URL(fileURLWithPath: inputPath)
         let outputURL = URL(fileURLWithPath: outputPath)
 
@@ -201,7 +224,8 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
             try writeNativeMp3Wav(
                 mp3, outputURL: outputURL,
                 sampleRate: targetSampleRate, channels: targetChannels, bitsPerSample: targetBitDepth ?? 16,
-                frameRange: nil, overflowCode: 7, createFileFailedCode: 6)
+                frameRange: nil, overflowCode: 7, createFileFailedCode: 6,
+                progress: progress, expectedSeconds: CMTimeGetSeconds(asset.duration))
             return
         }
 
@@ -257,15 +281,16 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
             assetReader: assetReader, trackOutput: trackOutput,
             outputURL: outputURL, sampleRate: sampleRate, channels: channels,
             bitsPerSample: bitsPerSample,
-            readerFailedCode: 4, overflowCode: 7, createFileFailedCode: 6)
+            readerFailedCode: 4, overflowCode: 7, createFileFailedCode: 6,
+            progress: progress, timeRange: CMTimeRange(start: .zero, duration: asset.duration))
     }
 
     // MARK: - Convert to M4A
 
-    private func convertToM4a(inputPath: String, outputPath: String, result: @escaping FlutterResult) {
+    private func convertToM4a(inputPath: String, outputPath: String, options: M4aOptions, progress: ProgressReporter?, result: @escaping FlutterResult) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try self.performM4aConversion(inputPath: inputPath, outputPath: outputPath)
+                try self.performM4aConversion(inputPath: inputPath, outputPath: outputPath, options: options, progress: progress)
                 DispatchQueue.main.async {
                     result(outputPath)
                 }
@@ -281,47 +306,140 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         }
     }
 
-    private func performM4aConversion(inputPath: String, outputPath: String) throws {
-        let inputURL = URL(fileURLWithPath: inputPath)
-        let outputURL = URL(fileURLWithPath: outputPath)
+    private func performM4aConversion(inputPath: String, outputPath: String, options: M4aOptions, progress: ProgressReporter?) throws {
+        let asset = AVURLAsset(url: URL(fileURLWithPath: inputPath))
+        try encodeM4a(
+            asset: asset, outputURL: URL(fileURLWithPath: outputPath),
+            timeRange: CMTimeRange(start: .zero, duration: asset.duration),
+            options: options, progress: progress, errorCode: 10)
+    }
+
+    /// Decodes [timeRange] of [asset] with AVAssetReader and encodes it to
+    /// AAC-LC in an M4A file with AVAssetWriter.
+    ///
+    /// Unlike AVAssetExportSession, this lets the caller choose the sample
+    /// rate, channel count and bit rate. Errors use codes from [errorCode]
+    /// up to [errorCode] + 5.
+    private func encodeM4a(
+        asset: AVURLAsset,
+        outputURL: URL,
+        timeRange: CMTimeRange,
+        options: M4aOptions,
+        progress: ProgressReporter?,
+        errorCode: Int
+    ) throws {
+        func failure(_ offset: Int, _ message: String) -> NSError {
+            NSError(domain: "AudioDecoder", code: errorCode + offset,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
 
         let fm = FileManager.default
-        if fm.fileExists(atPath: outputPath) {
+        if fm.fileExists(atPath: outputURL.path) {
             try fm.removeItem(at: outputURL)
         }
 
-        let asset = AVURLAsset(url: inputURL)
+        guard let audioTrack = asset.tracks(withMediaType: .audio).first,
+              let formatDesc = audioTrack.formatDescriptions.first else {
+            throw failure(0, "No audio track found in \(asset.url.path)")
+        }
+        let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(
+            formatDesc as! CMAudioFormatDescription
+        )!.pointee
+        // Without settings, keep the source's format as far as AAC-LC allows,
+        // like the AVAssetExportSession preset that 0.9.2 and earlier used.
+        let sampleRate = options.sampleRate ?? min(Int(asbd.mSampleRate), 48_000)
+        let channels = options.channels ?? min(Int(asbd.mChannelsPerFrame), 2)
 
-        guard let exportSession = AVAssetExportSession(
-            asset: asset,
-            presetName: AVAssetExportPresetAppleM4A
-        ) else {
-            throw NSError(domain: "AudioDecoder", code: 10,
-                          userInfo: [NSLocalizedDescriptionKey: "Cannot create export session for \(inputPath)"])
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = timeRange
+        let readerSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: channels,
+        ]
+        let readerOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: readerSettings)
+        readerOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(readerOutput) else {
+            throw failure(1, "Cannot decode to \(sampleRate) Hz, \(channels) channels")
+        }
+        reader.add(readerOutput)
+
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .m4a)
+        let writerSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: channels,
+            AVEncoderBitRateKey: options.bitRate,
+        ]
+        guard writer.canApply(outputSettings: writerSettings, forMediaType: .audio) else {
+            throw failure(2, "AAC encoding does not support \(sampleRate) Hz, \(channels) channels at \(options.bitRate) bit/s")
+        }
+        let writerInput = AVAssetWriterInput(mediaType: .audio, outputSettings: writerSettings)
+        writerInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(writerInput) else {
+            throw failure(2, "AAC encoding does not support \(sampleRate) Hz, \(channels) channels at \(options.bitRate) bit/s")
+        }
+        writer.add(writerInput)
+
+        var success = false
+        defer {
+            if !success {
+                reader.cancelReading()
+                try? fm.removeItem(at: outputURL)
+            }
         }
 
-        exportSession.outputURL = outputURL
-        exportSession.outputFileType = .m4a
-
-        let semaphore = DispatchSemaphore(value: 0)
-        exportSession.exportAsynchronously {
-            semaphore.signal()
+        guard reader.startReading() else {
+            throw failure(3, "AVAssetReader failed to start: \(reader.error?.localizedDescription ?? "unknown")")
         }
-        semaphore.wait()
-
-        switch exportSession.status {
-        case .completed:
-            return
-        case .failed:
-            throw exportSession.error ?? NSError(domain: "AudioDecoder", code: 11,
-                          userInfo: [NSLocalizedDescriptionKey: "Export failed with unknown error"])
-        case .cancelled:
-            throw NSError(domain: "AudioDecoder", code: 12,
-                          userInfo: [NSLocalizedDescriptionKey: "Export was cancelled"])
-        default:
-            throw NSError(domain: "AudioDecoder", code: 13,
-                          userInfo: [NSLocalizedDescriptionKey: "Export ended with unexpected status: \(exportSession.status.rawValue)"])
+        guard writer.startWriting() else {
+            throw failure(4, "AVAssetWriter failed to start: \(writer.error?.localizedDescription ?? "unknown")")
         }
+        // Output starts at zero, also for a trim that starts later.
+        writer.startSession(atSourceTime: timeRange.start)
+
+        let expectedSeconds = CMTimeGetSeconds(timeRange.duration)
+        let done = DispatchSemaphore(value: 0)
+        let queue = DispatchQueue(label: "audio_decoder.m4a")
+        writerInput.requestMediaDataWhenReady(on: queue) {
+            while writerInput.isReadyForMoreMediaData {
+                guard let buffer = readerOutput.copyNextSampleBuffer() else {
+                    writerInput.markAsFinished()
+                    done.signal()
+                    return
+                }
+                if expectedSeconds > 0 {
+                    let end = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(buffer), CMSampleBufferGetDuration(buffer))
+                    progress?.report(CMTimeGetSeconds(CMTimeSubtract(end, timeRange.start)) / expectedSeconds)
+                }
+                if !writerInput.append(buffer) {
+                    reader.cancelReading()
+                    writerInput.markAsFinished()
+                    done.signal()
+                    return
+                }
+            }
+        }
+        done.wait()
+
+        if reader.status == .failed {
+            writer.cancelWriting()
+            throw failure(5, "AVAssetReader failed: \(reader.error?.localizedDescription ?? "unknown")")
+        }
+        if writer.status == .failed {
+            throw failure(5, "AVAssetWriter failed: \(writer.error?.localizedDescription ?? "unknown")")
+        }
+        let finished = DispatchSemaphore(value: 0)
+        writer.finishWriting { finished.signal() }
+        finished.wait()
+        if writer.status != .completed {
+            throw failure(5, "AVAssetWriter failed: \(writer.error?.localizedDescription ?? "unknown")")
+        }
+        success = true
     }
 
     // MARK: - Get Audio Info
@@ -401,10 +519,10 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
 
     // MARK: - Trim Audio
 
-    private func trimAudio(inputPath: String, outputPath: String, startMs: Int, endMs: Int, result: @escaping FlutterResult) {
+    private func trimAudio(inputPath: String, outputPath: String, startMs: Int, endMs: Int, progress: ProgressReporter?, result: @escaping FlutterResult) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try self.performTrimAudio(inputPath: inputPath, outputPath: outputPath, startMs: startMs, endMs: endMs)
+                try self.performTrimAudio(inputPath: inputPath, outputPath: outputPath, startMs: startMs, endMs: endMs, progress: progress)
                 DispatchQueue.main.async {
                     result(outputPath)
                 }
@@ -420,7 +538,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         }
     }
 
-    private func performTrimAudio(inputPath: String, outputPath: String, startMs: Int, endMs: Int) throws {
+    private func performTrimAudio(inputPath: String, outputPath: String, startMs: Int, endMs: Int, progress: ProgressReporter? = nil) throws {
         let inputURL = URL(fileURLWithPath: inputPath)
         let outputURL = URL(fileURLWithPath: outputPath)
         let outputExt = outputURL.pathExtension.lowercased()
@@ -435,30 +553,14 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         let endTime = CMTime(value: CMTimeValue(endMs), timescale: 1000)
         let timeRange = CMTimeRange(start: startTime, end: endTime)
 
+        // The part of the range that lies inside the audio, for progress.
+        let clampedRange = CMTimeRangeGetIntersection(timeRange, otherRange: CMTimeRange(start: .zero, duration: asset.duration))
+
         if outputExt == "m4a" {
-            // Use AVAssetExportSession for M4A output
-            guard let exportSession = AVAssetExportSession(
-                asset: asset,
-                presetName: AVAssetExportPresetAppleM4A
-            ) else {
-                throw NSError(domain: "AudioDecoder", code: 30,
-                              userInfo: [NSLocalizedDescriptionKey: "Cannot create export session"])
-            }
-
-            exportSession.outputURL = outputURL
-            exportSession.outputFileType = .m4a
-            exportSession.timeRange = timeRange
-
-            let semaphore = DispatchSemaphore(value: 0)
-            exportSession.exportAsynchronously {
-                semaphore.signal()
-            }
-            semaphore.wait()
-
-            if exportSession.status != .completed {
-                throw exportSession.error ?? NSError(domain: "AudioDecoder", code: 31,
-                              userInfo: [NSLocalizedDescriptionKey: "Trim export failed"])
-            }
+            try encodeM4a(
+                asset: asset, outputURL: outputURL,
+                timeRange: clampedRange.isValid && !clampedRange.isEmpty ? clampedRange : timeRange,
+                options: M4aOptions(), progress: progress, errorCode: 30)
         } else if let mp3 = openNativeMp3(path: inputPath, asset: asset) {
             defer { adn_mp3_close(mp3) }
             // Cut at the exact sample, like the Android plugin.
@@ -468,7 +570,8 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
             try writeNativeMp3Wav(
                 mp3, outputURL: outputURL,
                 sampleRate: nil, channels: nil, bitsPerSample: 16,
-                frameRange: startFrame..<max(startFrame, endFrame), overflowCode: 38, createFileFailedCode: 37)
+                frameRange: startFrame..<max(startFrame, endFrame), overflowCode: 38, createFileFailedCode: 37,
+                progress: progress, expectedSeconds: CMTimeGetSeconds(clampedRange.duration))
         } else {
             guard let assetReader = try? AVAssetReader(asset: asset) else {
                 throw NSError(domain: "AudioDecoder", code: 32,
@@ -515,7 +618,8 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                 assetReader: assetReader, trackOutput: trackOutput,
                 outputURL: outputURL, sampleRate: sampleRate, channels: channels,
                 bitsPerSample: 16,
-                readerFailedCode: 35, overflowCode: 38, createFileFailedCode: 37)
+                readerFailedCode: 35, overflowCode: 38, createFileFailedCode: 37,
+                progress: progress, timeRange: clampedRange)
         }
     }
 
@@ -626,7 +730,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
 
     // MARK: - Bytes-based methods
 
-    private func convertToWavBytes(inputData: FlutterStandardTypedData, formatHint: String, sampleRate: Int?, channels: Int?, bitDepth: Int?, includeHeader: Bool = true, result: @escaping FlutterResult) {
+    private func convertToWavBytes(inputData: FlutterStandardTypedData, formatHint: String, sampleRate: Int?, channels: Int?, bitDepth: Int?, includeHeader: Bool = true, progress: ProgressReporter?, result: @escaping FlutterResult) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let tempInputURL = try self.writeTempInput(data: inputData, formatHint: formatHint)
@@ -635,7 +739,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                     try? FileManager.default.removeItem(at: tempInputURL)
                     try? FileManager.default.removeItem(at: tempOutputURL)
                 }
-                try self.performConversion(inputPath: tempInputURL.path, outputPath: tempOutputURL.path, targetSampleRate: sampleRate, targetChannels: channels, targetBitDepth: bitDepth)
+                try self.performConversion(inputPath: tempInputURL.path, outputPath: tempOutputURL.path, targetSampleRate: sampleRate, targetChannels: channels, targetBitDepth: bitDepth, progress: progress)
                 var outputData = try Data(contentsOf: tempOutputURL)
                 // Strip the WAV header to return raw PCM.
                 let h = AudioDecoderPlugin.wavHeaderSize
@@ -653,7 +757,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         }
     }
 
-    private func convertToM4aBytes(inputData: FlutterStandardTypedData, formatHint: String, result: @escaping FlutterResult) {
+    private func convertToM4aBytes(inputData: FlutterStandardTypedData, formatHint: String, options: M4aOptions, progress: ProgressReporter?, result: @escaping FlutterResult) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let tempInputURL = try self.writeTempInput(data: inputData, formatHint: formatHint)
@@ -662,7 +766,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                     try? FileManager.default.removeItem(at: tempInputURL)
                     try? FileManager.default.removeItem(at: tempOutputURL)
                 }
-                try self.performM4aConversion(inputPath: tempInputURL.path, outputPath: tempOutputURL.path)
+                try self.performM4aConversion(inputPath: tempInputURL.path, outputPath: tempOutputURL.path, options: options, progress: progress)
                 let outputData = try Data(contentsOf: tempOutputURL)
                 DispatchQueue.main.async {
                     result(FlutterStandardTypedData(bytes: outputData))
@@ -694,7 +798,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         }
     }
 
-    private func trimAudioBytes(inputData: FlutterStandardTypedData, formatHint: String, startMs: Int, endMs: Int, outputFormat: String, result: @escaping FlutterResult) {
+    private func trimAudioBytes(inputData: FlutterStandardTypedData, formatHint: String, startMs: Int, endMs: Int, outputFormat: String, progress: ProgressReporter?, result: @escaping FlutterResult) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let tempInputURL = try self.writeTempInput(data: inputData, formatHint: formatHint)
@@ -703,7 +807,7 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                     try? FileManager.default.removeItem(at: tempInputURL)
                     try? FileManager.default.removeItem(at: tempOutputURL)
                 }
-                try self.performTrimAudio(inputPath: tempInputURL.path, outputPath: tempOutputURL.path, startMs: startMs, endMs: endMs)
+                try self.performTrimAudio(inputPath: tempInputURL.path, outputPath: tempOutputURL.path, startMs: startMs, endMs: endMs, progress: progress)
                 let outputData = try Data(contentsOf: tempOutputURL)
                 DispatchQueue.main.async {
                     result(FlutterStandardTypedData(bytes: outputData))
@@ -749,10 +853,13 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         bitsPerSample: Int,
         readerFailedCode: Int,
         overflowCode: Int,
-        createFileFailedCode: Int
+        createFileFailedCode: Int,
+        progress: ProgressReporter? = nil,
+        timeRange: CMTimeRange? = nil
     ) throws {
         let fm = FileManager.default
         let outputPath = outputURL.path
+        let expectedSeconds = timeRange.map { CMTimeGetSeconds($0.duration) } ?? 0
 
         guard fm.createFile(atPath: outputPath, contents: nil) else {
             throw NSError(domain: "AudioDecoder", code: createFileFailedCode,
@@ -787,6 +894,10 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
                                                 "WAV output exceeds maximum size (~4 GB). Consider splitting the audio into shorter segments."])
                 }
                 fileHandle.write(chunk)
+            }
+            if let range = timeRange, expectedSeconds > 0 {
+                let end = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(sampleBuffer), CMSampleBufferGetDuration(sampleBuffer))
+                progress?.report(CMTimeGetSeconds(CMTimeSubtract(end, range.start)) / expectedSeconds)
             }
         }
 
@@ -864,9 +975,13 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
         bitsPerSample: Int,
         frameRange: Range<Int64>?,
         overflowCode: Int,
-        createFileFailedCode: Int
+        createFileFailedCode: Int,
+        progress: ProgressReporter? = nil,
+        expectedSeconds: Double = 0
     ) throws {
         let sourceRate = Int(adn_mp3_sample_rate(mp3))
+        let expectedFrames = expectedSeconds * Double(sourceRate)
+        var framesRead = 0.0
         let sourceChannels = Int(adn_mp3_channels(mp3))
         let sampleRate = targetSampleRate ?? sourceRate
         let channels = targetChannels ?? sourceChannels
@@ -917,6 +1032,10 @@ public class AudioDecoderPlugin: NSObject, FlutterPlugin {
             let count = adn_converter_process(
                 converter, pcm.baseAddress!.assumingMemoryBound(to: UInt8.self), pcm.count, &out)
             try write(count, out)
+            if expectedFrames > 0 {
+                framesRead += Double(pcm.count / (2 * sourceChannels))
+                progress?.report(framesRead / expectedFrames)
+            }
         }
         var out: UnsafePointer<UInt8>?
         let count = adn_converter_finish(converter, &out)
@@ -1117,5 +1236,50 @@ private extension UInt16 {
     var littleEndianBytes: Data {
         var value = self.littleEndian
         return Data(bytes: &value, count: MemoryLayout<UInt16>.size)
+    }
+}
+
+/// Settings of M4A output from the method call arguments; nil keeps the
+/// source's value.
+struct M4aOptions {
+    var sampleRate: Int?
+    var channels: Int?
+    var bitRate: Int = 128_000
+
+    init() {}
+
+    init(_ args: [String: Any]) {
+        sampleRate = args["sampleRate"] as? Int
+        channels = args["channels"] as? Int
+        bitRate = args["bitRate"] as? Int ?? 128_000
+    }
+}
+
+/// Reports the progress of one call on the progress event channel, at most
+/// once per percent.
+final class ProgressReporter {
+    private let id: Int
+    private weak var plugin: AudioDecoderPlugin?
+    private var lastPercent = -1
+    private let lock = NSLock()
+
+    init(id: Int, plugin: AudioDecoderPlugin) {
+        self.id = id
+        self.plugin = plugin
+    }
+
+    func report(_ fraction: Double) {
+        let percent = Int(min(max(fraction, 0), 1) * 100)
+        lock.lock()
+        guard percent > lastPercent else {
+            lock.unlock()
+            return
+        }
+        lastPercent = percent
+        lock.unlock()
+        let event: [String: Any] = ["id": id, "progress": Double(percent) / 100]
+        DispatchQueue.main.async { [weak plugin] in
+            plugin?.progressSink?(event)
+        }
     }
 }

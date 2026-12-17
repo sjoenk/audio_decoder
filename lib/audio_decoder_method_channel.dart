@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'audio_decoder_exception.dart';
 import 'audio_decoder_platform_interface.dart';
+import 'audio_format.dart';
 import 'audio_info.dart';
+import 'format_options.dart';
 import 'waveform_normalization.dart';
 
 /// Platform implementation of audio_decoder that uses a method channel to
@@ -12,6 +16,50 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
   /// The method channel used to talk to the native platform code.
   @visibleForTesting
   final methodChannel = const MethodChannel('audio_decoder');
+
+  /// The event channel on which native code reports progress, as maps with
+  /// the `id` of the call (its `progressId` argument) and the `progress`.
+  @visibleForTesting
+  final progressChannel = const EventChannel('audio_decoder/progress');
+
+  StreamSubscription<Object?>? _progressSubscription;
+  final _progressListeners = <int, _ProgressListener>{};
+  int _nextProgressId = 0;
+
+  /// Runs [call] with a progress id when [onProgress] is set, and passes the
+  /// progress events for that id to [onProgress], ending with 1.0.
+  Future<T> _withProgress<T>(ProgressCallback? onProgress, Future<T> Function(int? progressId) call) async {
+    if (onProgress == null) return call(null);
+    final id = _nextProgressId++;
+    final listener = _ProgressListener(onProgress);
+    _progressListeners[id] = listener;
+    // Listening is a message on the same channel as the call below, so the
+    // native side has its event sink before the call starts.
+    _progressSubscription ??= progressChannel.receiveBroadcastStream().listen(
+      _onProgressEvent,
+      // Progress is a courtesy: a broken event channel must not fail calls.
+      onError: (Object _) {},
+    );
+    try {
+      final result = await call(id);
+      listener.report(1.0);
+      return result;
+    } finally {
+      _progressListeners.remove(id);
+      if (_progressListeners.isEmpty) {
+        unawaited(_progressSubscription?.cancel());
+        _progressSubscription = null;
+      }
+    }
+  }
+
+  void _onProgressEvent(Object? event) {
+    if (event is! Map) return;
+    final id = event['id'];
+    final progress = event['progress'];
+    if (id is! int || progress is! num) return;
+    _progressListeners[id]?.report(progress.toDouble());
+  }
 
   /// Invokes [method] and turns the reply into a [T] with [parse].
   ///
@@ -171,5 +219,118 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       'numberOfSamples': numberOfSamples,
       'normalization': normalization.wireValue,
     }, _parseWaveform);
+  }
+
+  @override
+  Future<String> convertTo(
+    String inputPath,
+    String outputPath, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+    int? bitRate,
+    ProgressCallback? onProgress,
+  }) {
+    return _withProgress(onProgress, (progressId) {
+      final method = switch (format) {
+        AudioFormat.wav => 'convertToWav',
+        AudioFormat.m4a => 'convertToM4a',
+      };
+      return _invoke(method, {
+        'inputPath': inputPath,
+        'outputPath': outputPath,
+        'sampleRate': ?sampleRate,
+        'channels': ?channels,
+        if (format == AudioFormat.wav) 'bitDepth': ?bitDepth,
+        if (format == AudioFormat.m4a) 'bitRate': ?bitRate,
+        'progressId': ?progressId,
+      }, (reply) => reply as String);
+    });
+  }
+
+  @override
+  Future<Uint8List> convertToBytes(
+    Uint8List inputData,
+    String formatHint, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+    bool includeHeader = true,
+    int? bitRate,
+    ProgressCallback? onProgress,
+  }) {
+    return _withProgress(onProgress, (progressId) {
+      final method = switch (format) {
+        AudioFormat.wav => 'convertToWavBytes',
+        AudioFormat.m4a => 'convertToM4aBytes',
+      };
+      return _invoke(method, {
+        'inputData': inputData,
+        'formatHint': formatHint,
+        'sampleRate': ?sampleRate,
+        'channels': ?channels,
+        if (format == AudioFormat.wav) 'bitDepth': ?bitDepth,
+        if (format == AudioFormat.wav && !includeHeader) 'includeHeader': false,
+        if (format == AudioFormat.m4a) 'bitRate': ?bitRate,
+        'progressId': ?progressId,
+      }, (reply) => reply as Uint8List);
+    });
+  }
+
+  @override
+  Future<String> trim(
+    String inputPath,
+    String outputPath,
+    Duration start,
+    Duration end, {
+    ProgressCallback? onProgress,
+  }) {
+    return _withProgress(onProgress, (progressId) {
+      return _invoke('trimAudio', {
+        'inputPath': inputPath,
+        'outputPath': outputPath,
+        'startMs': start.inMilliseconds,
+        'endMs': end.inMilliseconds,
+        'progressId': ?progressId,
+      }, (reply) => reply as String);
+    });
+  }
+
+  @override
+  Future<Uint8List> trimBytes(
+    Uint8List inputData,
+    String formatHint,
+    Duration start,
+    Duration end, {
+    AudioFormat outputFormat = AudioFormat.wav,
+    ProgressCallback? onProgress,
+  }) {
+    return _withProgress(onProgress, (progressId) {
+      return _invoke('trimAudioBytes', {
+        'inputData': inputData,
+        'formatHint': formatHint,
+        'startMs': start.inMilliseconds,
+        'endMs': end.inMilliseconds,
+        'outputFormat': outputFormat.wireValue,
+        'progressId': ?progressId,
+      }, (reply) => reply as Uint8List);
+    });
+  }
+}
+
+/// Passes progress to a [ProgressCallback] only when it went up.
+class _ProgressListener {
+  _ProgressListener(this._callback);
+
+  final ProgressCallback _callback;
+  double _last = -1;
+
+  void report(double progress) {
+    final value = progress.clamp(0.0, 1.0);
+    if (value <= _last) return;
+    _last = value;
+    _callback(value);
   }
 }

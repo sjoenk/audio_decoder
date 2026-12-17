@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:audio_decoder/audio_decoder_method_channel.dart';
 import 'package:audio_decoder/audio_decoder_exception.dart';
+import 'package:audio_decoder/audio_format.dart';
 import 'package:audio_decoder/waveform_normalization.dart';
 
 void main() {
@@ -487,6 +488,117 @@ void main() {
 
       final result = await platform.convertToWavBytes(testInput, 'mp3');
       expect(result, wavBytes);
+    });
+  });
+
+  group('convertTo and progress', () {
+    const progressChannel = EventChannel('audio_decoder/progress');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    MockStreamHandlerEventSink? sink;
+    var listening = false;
+
+    setUp(() {
+      sink = null;
+      listening = false;
+      messenger.setMockStreamHandler(
+        progressChannel,
+        MockStreamHandler.inline(
+          onListen: (arguments, events) {
+            sink = events;
+            listening = true;
+          },
+          onCancel: (arguments) => listening = false,
+        ),
+      );
+    });
+
+    tearDown(() => messenger.setMockStreamHandler(progressChannel, null));
+
+    test('convertTo M4A sends the M4A settings to convertToM4a', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        expect(call.method, 'convertToM4a');
+        expect(call.arguments['sampleRate'], 48000);
+        expect(call.arguments['channels'], 1);
+        expect(call.arguments['bitRate'], 96000);
+        expect(call.arguments.containsKey('bitDepth'), false);
+        expect(call.arguments.containsKey('progressId'), false);
+        return '/out.m4a';
+      });
+
+      final result = await platform.convertTo(
+        '/in.mp3',
+        '/out.m4a',
+        format: AudioFormat.m4a,
+        sampleRate: 48000,
+        channels: 1,
+        bitRate: 96000,
+      );
+      expect(result, '/out.m4a');
+      expect(listening, isFalse, reason: 'No progress requested, so no listener');
+    });
+
+    test('convertTo WAV sends bitDepth to convertToWav', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        expect(call.method, 'convertToWav');
+        expect(call.arguments['bitDepth'], 24);
+        expect(call.arguments.containsKey('bitRate'), false);
+        return '/out.wav';
+      });
+
+      await platform.convertTo('/in.mp3', '/out.wav', format: AudioFormat.wav, bitDepth: 24, bitRate: 1);
+    });
+
+    test('progress events for the call reach onProgress, ending at 1.0', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        final id = call.arguments['progressId'] as int;
+        sink!.success({'id': id, 'progress': 0.25});
+        sink!.success({'id': id + 1000, 'progress': 0.9}); // another call
+        sink!.success({'id': id, 'progress': 0.5});
+        sink!.success({'id': id, 'progress': 0.4}); // never goes back
+        await Future<void>.delayed(Duration.zero);
+        return Uint8List(1);
+      });
+
+      final progress = <double>[];
+      await platform.convertToBytes(
+        Uint8List(1),
+        'mp3',
+        format: AudioFormat.wav,
+        onProgress: progress.add,
+      );
+
+      expect(progress, [0.25, 0.5, 1.0]);
+      await Future<void>.delayed(Duration.zero);
+      expect(listening, isFalse, reason: 'The listener is removed after the last call');
+    });
+
+    test('a failed call reports no final progress', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        throw PlatformException(code: 'TRIM_ERROR', message: 'Bad');
+      });
+
+      final progress = <double>[];
+      await expectLater(
+        platform.trim('/in.mp3', '/out.wav', Duration.zero, const Duration(seconds: 1), onProgress: progress.add),
+        throwsA(isA<AudioDecoderException>()),
+      );
+      expect(progress, isEmpty);
+    });
+
+    test('trimBytes sends the AudioFormat wire value', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        expect(call.method, 'trimAudioBytes');
+        expect(call.arguments['outputFormat'], 'm4a');
+        return Uint8List(1);
+      });
+
+      await platform.trimBytes(
+        Uint8List(1),
+        'mp3',
+        Duration.zero,
+        const Duration(seconds: 1),
+        outputFormat: AudioFormat.m4a,
+      );
     });
   });
 }

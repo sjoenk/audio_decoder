@@ -7,7 +7,9 @@ import 'package:web/web.dart' as web;
 
 import 'audio_decoder_exception.dart';
 import 'audio_decoder_platform_interface.dart';
+import 'audio_format.dart';
 import 'audio_info.dart';
+import 'format_options.dart';
 import 'waveform_normalization.dart';
 
 /// Standard RIFF/WAV header size in bytes (no extra chunks).
@@ -61,6 +63,31 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     WaveformNormalization normalization = WaveformNormalization.perFile,
   }) async {
     throw UnsupportedError('File-based operations are not supported on web. Use getWaveformBytes instead.');
+  }
+
+  @override
+  Future<String> convertTo(
+    String inputPath,
+    String outputPath, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+    int? bitRate,
+    ProgressCallback? onProgress,
+  }) async {
+    throw UnsupportedError('File-based operations are not supported on web. Use convertToBytes instead.');
+  }
+
+  @override
+  Future<String> trim(
+    String inputPath,
+    String outputPath,
+    Duration start,
+    Duration end, {
+    ProgressCallback? onProgress,
+  }) async {
+    throw UnsupportedError('File-based operations are not supported on web. Use trimBytes instead.');
   }
 
   // --- Bytes-based methods (Web Audio API) ---
@@ -348,5 +375,49 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
       if (e is AudioDecoderException) rethrow;
       throw AudioDecoderException('Waveform extraction failed: $e');
     }
+  }
+
+  // The Web Audio API decodes in one step without reporting progress, so
+  // these report 1.0 once done.
+
+  @override
+  Future<Uint8List> convertToBytes(
+    Uint8List inputData,
+    String formatHint, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+    bool includeHeader = true,
+    int? bitRate,
+    ProgressCallback? onProgress,
+  }) async {
+    final result = switch (format) {
+      AudioFormat.wav => await convertToWavBytes(
+        inputData,
+        formatHint,
+        sampleRate: sampleRate,
+        channels: channels,
+        bitDepth: bitDepth,
+        includeHeader: includeHeader,
+      ),
+      AudioFormat.m4a => await convertToM4aBytes(inputData, formatHint),
+    };
+    onProgress?.call(1.0);
+    return result;
+  }
+
+  @override
+  Future<Uint8List> trimBytes(
+    Uint8List inputData,
+    String formatHint,
+    Duration start,
+    Duration end, {
+    AudioFormat outputFormat = AudioFormat.wav,
+    ProgressCallback? onProgress,
+  }) async {
+    final result = await trimAudioBytes(inputData, formatHint, start, end, outputFormat: outputFormat.wireValue);
+    onProgress?.call(1.0);
+    return result;
   }
 }

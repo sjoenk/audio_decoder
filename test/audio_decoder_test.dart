@@ -338,6 +338,66 @@ void main() {
     });
   });
 
+  group('convertTo', () {
+    setUp(() => AudioDecoderPlatform.instance = MockAudioDecoderPlatform());
+
+    test('without M4A settings falls back to the platform\'s convertToM4a', () async {
+      expect(await AudioDecoder.convertTo('/in.wav', '/out.m4a', format: AudioFormat.m4a), '/out.m4a');
+    });
+
+    test('WAV falls back to the platform\'s convertToWav', () async {
+      expect(
+        await AudioDecoder.convertTo('/in.mp3', '/out.wav', format: AudioFormat.wav, options: const WavOptions()),
+        '/out.wav',
+      );
+    });
+
+    test('convertToBytes WAV without header falls back to convertToWavBytes', () async {
+      final result = await AudioDecoder.convertToBytes(
+        Uint8List(1),
+        formatHint: 'mp3',
+        format: AudioFormat.wav,
+        options: const WavOptions(includeHeader: false),
+      );
+      expect(result, [0x00, 0x01]);
+    });
+
+    test('rejects options for another format', () {
+      expect(
+        AudioDecoder.convertTo('/in.mp3', '/out.wav', format: AudioFormat.wav, options: const M4aOptions()),
+        throwsArgumentError,
+      );
+    });
+
+    test('rejects includeHeader: false for a file', () {
+      expect(
+        AudioDecoder.convertTo(
+          '/in.mp3',
+          '/out.wav',
+          format: AudioFormat.wav,
+          options: const WavOptions(includeHeader: false),
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('rejects an invalid bit depth, bit rate, sample rate or channel count', () {
+      expect(
+        AudioDecoder.convertTo('/in.mp3', '/o.wav', format: AudioFormat.wav, options: const WavOptions(bitDepth: 12)),
+        throwsArgumentError,
+      );
+      expect(
+        AudioDecoder.convertTo('/in.mp3', '/o.m4a', format: AudioFormat.m4a, options: const M4aOptions(bitRate: 1000)),
+        throwsArgumentError,
+      );
+      expect(AudioDecoder.convertTo('/in.mp3', '/o.m4a', format: AudioFormat.m4a, sampleRate: 0), throwsArgumentError);
+      expect(
+        AudioDecoder.convertToBytes(Uint8List(1), formatHint: 'mp3', format: AudioFormat.wav, channels: -1),
+        throwsArgumentError,
+      );
+    });
+  });
+
   group('parameter validation', () {
     late MockAudioDecoderPlatform fakePlatform;
 
