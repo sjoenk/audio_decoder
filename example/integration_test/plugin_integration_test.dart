@@ -280,7 +280,7 @@ void main() {
     );
   });
 
-  // ── 3b. convertTo, convertToBytes and progress (0.9.3) ──────────────
+  // ── 3b. convertTo, convertToBytes and progress ─────────────────────
 
   group('convertTo', () {
     /// Collects progress values and checks that they only go up and end at 1.0.

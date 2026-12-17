@@ -108,7 +108,7 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     throw UnimplementedError('getWaveformBytes() has not been implemented.');
   }
 
-  // The methods below back the API added in 0.9.2 and 0.9.3. Their default
+  // The methods below back the API added in 0.9.2. Their default
   // implementations call the methods above, so a platform implementation
   // written for an earlier version keeps working, without progress reports
   // and M4A settings.
