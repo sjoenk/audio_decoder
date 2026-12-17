@@ -4,5 +4,5 @@ import 'audio_decoder_exception.dart';
 ///
 /// `on AudioConversionException catch (e)` keeps working, because both names
 /// refer to the same class.
-@Deprecated('Use AudioDecoderException instead. This alias will be removed in 2.0.0.')
+@Deprecated('Use AudioDecoderException instead. This alias will be removed in 1.0.0.')
 typedef AudioConversionException = AudioDecoderException;

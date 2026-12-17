@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 
 import 'audio_decoder_exception.dart';
 import 'audio_decoder_platform_interface.dart';
-import 'audio_format.dart';
 import 'audio_info.dart';
 import 'waveform_normalization.dart';
 
@@ -114,7 +113,7 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     int? sampleRate,
     int? channels,
     int? bitDepth,
-    bool includeHeader = true,
+    bool? includeHeader,
   }) {
     return _invoke('convertToWavBytes', {
       'inputData': inputData,
@@ -122,7 +121,7 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       'sampleRate': ?sampleRate,
       'channels': ?channels,
       'bitDepth': ?bitDepth,
-      if (!includeHeader) 'includeHeader': false,
+      if (includeHeader == false) 'includeHeader': false,
     }, (reply) => reply as Uint8List);
   }
 
@@ -148,14 +147,14 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     String formatHint,
     Duration start,
     Duration end, {
-    AudioFormat outputFormat = AudioFormat.wav,
+    String outputFormat = 'wav',
   }) {
     return _invoke('trimAudioBytes', {
       'inputData': inputData,
       'formatHint': formatHint,
       'startMs': start.inMilliseconds,
       'endMs': end.inMilliseconds,
-      'outputFormat': outputFormat.wireValue,
+      'outputFormat': outputFormat,
     }, (reply) => reply as Uint8List);
   }
 

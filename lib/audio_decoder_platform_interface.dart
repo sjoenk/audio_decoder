@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 import 'audio_decoder_method_channel.dart';
-import 'audio_format.dart';
 import 'audio_info.dart';
 import 'waveform_normalization.dart';
 
@@ -70,7 +69,7 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     int? sampleRate,
     int? channels,
     int? bitDepth,
-    bool includeHeader = true,
+    bool? includeHeader,
   }) {
     throw UnimplementedError('convertToWavBytes() has not been implemented.');
   }
@@ -85,13 +84,14 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     throw UnimplementedError('getAudioInfoBytes() has not been implemented.');
   }
 
-  /// Returns the range [start]–[end] of [inputData], encoded as [outputFormat].
+  /// Returns the range [start]–[end] of [inputData], encoded as [outputFormat]
+  /// (`'wav'` or `'m4a'`, the `AudioFormat.wireValue`).
   Future<Uint8List> trimAudioBytes(
     Uint8List inputData,
     String formatHint,
     Duration start,
     Duration end, {
-    AudioFormat outputFormat = AudioFormat.wav,
+    String outputFormat = 'wav',
   }) {
     throw UnimplementedError('trimAudioBytes() has not been implemented.');
   }

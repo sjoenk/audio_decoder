@@ -324,7 +324,7 @@ void main() {
 
       // Trim to 0.2s – 0.8s
       final trimmedPath = tempOutputPath('trim_partial', 'wav');
-      await AudioDecoder.trimAudio(
+      await AudioDecoder.trim(
         inputPath,
         trimmedPath,
         start: const Duration(milliseconds: 200),
@@ -528,7 +528,7 @@ void main() {
         mp3Bytes,
         formatHint: 'mp3',
       );
-      final trimmedBytes = await AudioDecoder.trimAudioBytes(
+      final trimmedBytes = await AudioDecoder.trimBytes(
         mp3Bytes,
         formatHint: 'mp3',
         start: const Duration(milliseconds: 200),

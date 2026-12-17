@@ -116,7 +116,7 @@ void main() {
         mp3Bytes,
         formatHint: 'mp3',
       );
-      final trimmed = await AudioDecoder.trimAudioBytes(
+      final trimmed = await AudioDecoder.trimBytes(
         mp3Bytes,
         formatHint: 'mp3',
         start: const Duration(milliseconds: 200),

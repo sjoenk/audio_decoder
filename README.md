@@ -41,13 +41,13 @@ The example app demonstrates all features with a Material 3 interface and wavefo
 MediaCodec hands over one MP3 frame (about 26 ms of audio) per buffer round trip, which makes MP3 decoding slow on low-end phones. The plugin therefore decodes MP3 in process with dr_mp3 (public domain / MIT-0), built with the NDK, and also resamples and mixes channels in C. On a Moto e32, a 4.5-minute MP3 converts to WAV in about 1.5 s instead of about a minute.
 
 - The output has the same length and alignment as MediaCodec's: encoder delay and padding are removed, from the LAME header when there is one. The samples differ by a few LSB at most, as between any two MP3 decoders (about 76 dB SNR).
-- `trimAudio` on an MP3 cuts at the exact sample.
+- `trim` on an MP3 cuts at the exact sample.
 - If the native library cannot be loaded or a file cannot be opened, the plugin falls back to MediaCodec.
 - The native library adds about 60 KB per ABI (arm64-v8a). Building the plugin needs the Android NDK, which Flutter's Gradle setup installs on demand (`ndkVersion` 28.2).
 
 ### iOS and macOS: MP3 through the same decoder
 
-AVFoundation trims the MP3 decoder delay inconsistently: the same file can decode to lengths 529 frames apart from one call to the next. iOS and macOS therefore decode MP3 with the same dr_mp3 and conversion code as Android, for `convertToWav`, `trimAudio` to WAV and `getWaveform`. The output is the same on every run, and on arm64 (every iPhone, Apple silicon Macs) byte for byte the same as on Android. M4A output still goes through AVFoundation.
+AVFoundation trims the MP3 decoder delay inconsistently: the same file can decode to lengths 529 frames apart from one call to the next. iOS and macOS therefore decode MP3 with the same dr_mp3 and conversion code as Android, for `convertToWav`, `trim` to WAV and `getWaveform`. The output is the same on every run, and on arm64 (every iPhone, Apple silicon Macs) byte for byte the same as on Android. M4A output still goes through AVFoundation.
 
 ## Getting started
 
@@ -55,7 +55,7 @@ Add `audio_decoder` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  audio_decoder: ^1.0.0
+  audio_decoder: ^0.9.2
 ```
 
 Or install via the command line:
@@ -119,7 +119,7 @@ print(info.format);     // "mp3"
 
 ```dart
 // Trim to a specific time range — output format is based on file extension
-final trimmed = await AudioDecoder.trimAudio(
+final trimmed = await AudioDecoder.trim(
   '/path/to/song.mp3',
   '/path/to/clip.wav',         // .wav or .m4a
   start: Duration(seconds: 10),
@@ -192,7 +192,7 @@ final info = await AudioDecoder.getAudioInfoBytes(
 );
 
 // Trim audio bytes
-final trimmed = await AudioDecoder.trimAudioBytes(
+final trimmed = await AudioDecoder.trimBytes(
   mp3Bytes,
   formatHint: 'mp3',
   start: Duration(seconds: 10),
@@ -226,19 +226,16 @@ try {
 }
 ```
 
-## Migrating from 0.9 to 1.0
+## Deprecations
 
-1.0.0 makes three small breaking changes to the API:
+0.9.2 deprecates a few names. They keep working, with a warning in your IDE, and will be removed in 1.0.0:
 
-| 0.9 | 1.0 |
+| Deprecated | Use instead |
 |---|---|
-| `trimAudio(input, output, start, end)` | `trimAudio(input, output, start: start, end: end)` |
-| `trimAudioBytes(..., outputFormat: 'm4a')` | `trimAudioBytes(..., outputFormat: AudioFormat.m4a)` |
-| `AudioDecoder()` compiled, but did nothing | `AudioDecoder` cannot be instantiated; call its static methods |
-
-`AudioConversionException` is now called `AudioDecoderException`. The old name still works as a deprecated alias, so `on AudioConversionException catch (e)` keeps catching every error until 2.0.0.
-
-If you implement `AudioDecoderPlatform` yourself: `trimAudioBytes` takes an `AudioFormat` instead of a `String`, and `convertToWavBytes` takes `bool includeHeader = true` instead of `bool? includeHeader`.
+| `trimAudio(input, output, start, end)` | `trim(input, output, start: start, end: end)` |
+| `trimAudioBytes(..., outputFormat: 'm4a')` | `trimBytes(..., outputFormat: AudioFormat.m4a)` |
+| `AudioConversionException` | `AudioDecoderException` (the same class) |
+| `AudioDecoder()` | Nothing: call the static methods directly |
 
 ## Supported formats
 
@@ -273,7 +270,7 @@ The native decoders may support additional formats. You can always call `convert
 
 ### Web limitations
 
-- **File-based methods** (`convertToWav`, `convertToM4a`, `getAudioInfo`, `trimAudio`, `getWaveform`) are not available on web. Use the bytes-based API instead.
+- **File-based methods** (`convertToWav`, `convertToM4a`, `getAudioInfo`, `trim`, `getWaveform`) are not available on web. Use the bytes-based API instead.
 - **M4A encoding** is not supported on web — browsers do not provide a reliable AAC/M4A encoding API. Use `convertToWavBytes` instead.
 - **Trimming** output is always WAV on web.
 

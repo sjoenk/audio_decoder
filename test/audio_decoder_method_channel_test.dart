@@ -2,7 +2,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:audio_decoder/audio_decoder_method_channel.dart';
 import 'package:audio_decoder/audio_decoder_exception.dart';
-import 'package:audio_decoder/audio_format.dart';
 import 'package:audio_decoder/waveform_normalization.dart';
 
 void main() {
@@ -365,7 +364,7 @@ void main() {
         'mp3',
         Duration.zero,
         const Duration(seconds: 1),
-        outputFormat: AudioFormat.m4a,
+        outputFormat: 'm4a',
       );
     });
 
@@ -476,7 +475,7 @@ void main() {
       expect(result, pcmBytes);
     });
 
-    test('convertToWavBytes omits includeHeader by default', () async {
+    test('convertToWavBytes omits includeHeader when null (default)', () async {
       final wavBytes = Uint8List.fromList([0x52, 0x49, 0x46, 0x46]);
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         MethodCall methodCall,

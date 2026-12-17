@@ -1,23 +1,27 @@
-## 1.0.0
+## 0.9.2
 
-The API is now stable: breaking changes will only come with a new major version. 1.0.0 cleans up the API once more first; see [Migrating from 0.9 to 1.0](https://pub.dev/packages/audio_decoder#migrating-from-09-to-10) in the README.
+Nothing breaks in this release. A few names are deprecated and will be removed in 1.0.0; see [Deprecations](https://pub.dev/packages/audio_decoder#deprecations) in the README.
 
-**Breaking changes**
+**New**
 
-* `trimAudio` takes `start:` and `end:` as named parameters, like `trimAudioBytes` already did.
-* `trimAudioBytes` takes an `AudioFormat` (`AudioFormat.wav` or `AudioFormat.m4a`) as `outputFormat` instead of the strings `'wav'` and `'m4a'`.
-* `AudioDecoder` is an `abstract final class` and can no longer be instantiated. It only ever had static methods.
-* For platform implementations only: `AudioDecoderPlatform.trimAudioBytes` takes an `AudioFormat`, and `convertToWavBytes` takes `bool includeHeader = true` instead of `bool? includeHeader`.
+* `trim(input, output, start: ..., end: ...)` replaces `trimAudio`, with `start` and `end` as named parameters like the bytes API.
+* `trimBytes(..., outputFormat: AudioFormat.m4a)` replaces `trimAudioBytes`, with the new `AudioFormat` enum instead of the strings `'wav'` and `'m4a'`.
+* `AudioDecoderException` replaces `AudioConversionException`. The old name is an alias of the same class, so existing `catch` clauses keep working.
+* `AudioDecoderException.code` holds the platform's error code (such as `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and the constructor is `const`.
+* `AudioInfo` has value equality (`==` and `hashCode`).
 
 **Improvements**
 
-* `AudioConversionException` is renamed to `AudioDecoderException`. `AudioConversionException` stays as a deprecated alias until 2.0.0, so existing `catch` clauses keep working.
-* `AudioDecoderException` has a `code` with the platform's error code (such as `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and a `const` constructor.
-* `trimAudio` and `trimAudioBytes` reject a negative `start`, or an `end` that is not after `start`, with an `ArgumentError` before anything is decoded. Each platform used to report this in its own way.
-* Invalid arguments are reported through the returned `Future` on every method. `convertToWav`, `convertToWavBytes`, `getWaveform` and `getWaveformBytes` used to throw their `ArgumentError` synchronously.
-* A reply from native code that cannot be read now fails with an `AudioDecoderException` instead of a `TypeError`.
-* `AudioInfo` has value equality (`==` and `hashCode`).
+* `trim` and `trimBytes` reject a negative `start`, or an `end` that is not after `start`, with an `ArgumentError` before anything is decoded. Each platform used to report this in its own way.
+* Invalid arguments are reported through the returned `Future`. `convertToWav`, `convertToWavBytes`, `getWaveform` and `getWaveformBytes` used to throw their `ArgumentError` synchronously.
+* A reply from native code that cannot be read fails with an `AudioDecoderException` instead of a `TypeError`.
 * The API documentation says which methods are not available on web, and documents the methods of `AudioDecoderPlatform`.
+
+**Deprecated, to be removed in 1.0.0**
+
+* `trimAudio` and `trimAudioBytes`: use `trim` and `trimBytes`.
+* `AudioConversionException`: use `AudioDecoderException`.
+* The `AudioDecoder()` constructor: the class only has static methods.
 
 ## 0.9.1
 

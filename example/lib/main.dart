@@ -167,7 +167,7 @@ class _MyAppState extends State<MyApp> {
       final inputSize = File(inputPath).lengthSync();
       final outputPath = '${Directory.systemTemp.path}/trimmed.wav';
       // Extract a time range from audio file
-      final result = await AudioDecoder.trimAudio(
+      final result = await AudioDecoder.trim(
         inputPath,
         outputPath,
         start: const Duration(milliseconds: 200),
@@ -361,7 +361,7 @@ class _MyAppState extends State<MyApp> {
 
     try {
       final inputBytes = await _loadAssetBytes(assetPath);
-      final trimmedBytes = await AudioDecoder.trimAudioBytes(
+      final trimmedBytes = await AudioDecoder.trimBytes(
         inputBytes,
         formatHint: ext,
         start: const Duration(milliseconds: 200),
