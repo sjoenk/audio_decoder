@@ -1,3 +1,48 @@
+## 0.7.5
+
+A patch release with the fixes from 0.8.x and 0.9.x that need no new API and no newer Flutter. The API is the same as 0.7.4. `WaveformNormalization` (0.8.0) and the new API and faster Android MP3 decoding of 0.9.x are not in it; see their changelogs.
+
+**Fixes from 0.8.0 and 0.8.1**
+
+* **Fix `IndexOutOfBoundsException` on Android for long files** (#45). `getWaveform` / `getWaveformBytes` crashed on medium-to-large audio (e.g. a 5-minute MP3) because a window offset overflowed a 32-bit `Int`.
+* Windows: `trimAudio` on AAC (M4A) input no longer overshoots a WMF chunk boundary, and an empty trim window gives empty output.
+* Linux: builds with GCC 15 (missing `typedef`s for `G_DEFINE_TYPE`).
+* Windows: builds with current MSVC and Flutter (`std::min` / `std::max` macro clash, `DWORD` cast, missing includes, `std::tolower` warning).
+* Web: file-based methods reject their `Future` instead of throwing synchronously.
+* `numberOfSamples` of `getWaveform` / `getWaveformBytes` must be positive; 0 or a negative number used to crash or fail deep in platform code.
+
+**Android**
+
+* **Fix `OutOfMemoryError` for long recordings** (#49). `convertToM4a` collected the entire decoded track before encoding started, so a three hour file needed ~1.9 GB of PCM in memory and crashed on the heap limit. Decoding and AAC encoding now run interleaved, keeping peak memory independent of the audio duration. `trimAudio` no longer buffers the trimmed range either.
+* **Android Gradle Plugin 9 with built-in Kotlin** (#51, #52 by @MjnMixael). The Kotlin Gradle Plugin is only applied when AGP does not compile Kotlin itself, so apps can turn on `android.builtInKotlin`.
+* Decoder output in 8, 24 or 32-bit integer PCM (for example 24-bit WAV or FLAC on Android 12 and later) is converted to 16-bit. 0.7.4 treated such output as 16-bit and wrote a corrupt file. Any other encoding, or a decoder that changes its output format mid-stream, now fails with an error.
+* `convertToWav`, `convertToM4a` and `trimAudio` use the sample rate and channel count the decoder actually outputs, which can differ from the container (e.g. HE-AAC, parametric stereo). Decoders that output float PCM are converted to 16-bit.
+* M4A timestamps are derived from the running frame count instead of accumulated per-buffer deltas, which drifted on long recordings. The encoder, muxer and extractor are released on failure and a partially written output file is removed.
+* The AAC encoder loop of the M4A output no longer waits on the encoder for every frame: WAV to M4A of a 4.5 minute song took 136 s on a Moto e32, and 24 s now.
+* The decoder loop keeps every free input buffer filled, conversion works on reused arrays (byte-for-byte the same output), WAV output is written through a 256 KB buffer, and decode jobs run on reused threads just below normal priority.
+
+**iOS and macOS**
+
+* **MP3 decodes to the same samples every time.** AVFoundation trimmed the MP3 decoder delay inconsistently (the same file decoded to lengths 529 frames apart from one call to the next, and MPEG-2 files came out over a thousand frames too long). `convertToWav`, `trimAudio` to WAV and `getWaveform` now decode MP3 with [dr_mp3](https://github.com/mackron/dr_libs) (public domain / MIT-0). `trimAudio` on an MP3 cuts at the exact sample. Other formats and M4A output still use AVFoundation.
+
+**Linux**
+
+* A file GStreamer cannot decode fails with an error instead of hanging, and method channel replies are sent from the main thread.
+* The plugin links libstdc++ statically, so its errors no longer abort the app under Flutter 3.50.
+* M4A output falls back to `fdkaacenc` or `voaacenc` when gst-libav's `avenc_aac` is not installed, and fails before decoding with a clear message when no AAC encoder is available.
+
+**Windows**
+
+* Apps start on Windows N editions without the Media Feature Pack; the plugin's calls then fail with a message that says to install it.
+* `trimAudio` no longer decodes the input twice for WAV output, and no longer buffers the trimmed range.
+* googletest 1.17 for the plugin's unit tests, which CMake 4 requires.
+
+**All platforms**
+
+* `getWaveform` / `getWaveformBytes` fold RMS energy into a bounded set of buckets while decoding instead of collecting every sample, so long files no longer run out of memory. For files long enough to exceed the bucket resolution the waveform is approximated: values stay within ~0.001 of the previous result for regular material.
+* `convertToWav`, `convertToWavBytes`, `getWaveform` and `getWaveformBytes` report invalid arguments through the returned `Future` instead of throwing synchronously.
+* A reply from native code that cannot be read fails with an `AudioConversionException` instead of a `TypeError`.
+
 ## 0.7.4
 
 * **Swift Package Manager support** for iOS and macOS — plugin can now be consumed via SPM in addition to CocoaPods.

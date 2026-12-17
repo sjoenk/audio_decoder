@@ -1,6 +1,7 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:audio_decoder/audio_decoder.dart';
 
@@ -192,7 +193,8 @@ class _MyAppState extends State<MyApp> {
     }
   }
 
-  Future<void> _getWaveform(String assetPath) async {
+  Future<void> _getWaveform(
+    String assetPath) async {
     if (_busy) return;
 
     setState(() {
@@ -204,13 +206,18 @@ class _MyAppState extends State<MyApp> {
 
     try {
       final inputPath = await _copyAssetToTemp(assetPath);
-      // Extract normalized amplitude data (0.0-1.0) for waveform visualization
-      final waveform = await AudioDecoder.getWaveform(inputPath, numberOfSamples: 50);
+      final waveform = await AudioDecoder.getWaveform(
+        inputPath,
+        numberOfSamples: 50,
+      );
 
+      final peak = waveform.reduce((a, b) => a > b ? a : b);
       setState(() {
         _waveform = waveform;
         _statusType = _StatusType.success;
-        _status = 'Waveform (${waveform.length} samples)';
+        _status =
+            'Waveform '
+            '(${waveform.length} samples, peak ${peak.toStringAsFixed(3)})';
       });
     } on AudioConversionException catch (e) {
       setState(() {
@@ -376,7 +383,8 @@ class _MyAppState extends State<MyApp> {
     }
   }
 
-  Future<void> _getWaveformBytes(String assetPath) async {
+  Future<void> _getWaveformBytes(
+    String assetPath) async {
     if (_busy) return;
 
     final ext = assetPath.split('.').last;
@@ -390,13 +398,19 @@ class _MyAppState extends State<MyApp> {
 
     try {
       final inputBytes = await _loadAssetBytes(assetPath);
-      // Extract waveform data from in-memory audio bytes
-      final waveform = await AudioDecoder.getWaveformBytes(inputBytes, formatHint: ext, numberOfSamples: 50);
+      final waveform = await AudioDecoder.getWaveformBytes(
+        inputBytes,
+        formatHint: ext,
+        numberOfSamples: 50,
+      );
 
+      final peak = waveform.reduce((a, b) => a > b ? a : b);
       setState(() {
         _waveform = waveform;
         _statusType = _StatusType.success;
-        _status = 'Bytes API: Waveform (${waveform.length} samples)';
+        _status =
+            'Bytes API: Waveform '
+            '(${waveform.length} samples, peak ${peak.toStringAsFixed(3)})';
       });
     } on AudioConversionException catch (e) {
       setState(() {
@@ -441,6 +455,28 @@ class _MyAppState extends State<MyApp> {
       child: SizedBox(
         width: double.infinity,
         child: FilledButton.tonalIcon(onPressed: onPressed, icon: Icon(icon, size: 18), label: Text(label)),
+      ),
+    );
+  }
+
+  /// Note shown on web for file-based sections, which rely on `dart:io` and
+  /// are unsupported there. Directs the user to the Bytes API instead.
+  Widget _webUnsupportedNote() {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.public_off, size: 16, color: colorScheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Not available on web — use the Bytes API below instead.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -536,20 +572,21 @@ class _MyAppState extends State<MyApp> {
                       title: 'Conversion',
                       icon: Icons.swap_horiz,
                       children: [
+                        if (kIsWeb) _webUnsupportedNote(),
                         _actionButton(
                           label: 'MP3 → WAV',
                           icon: Icons.audio_file,
-                          onPressed: _busy ? null : () => _convertToWav(_kTestToneMp3),
+                          onPressed: (_busy || kIsWeb) ? null : () => _convertToWav(_kTestToneMp3),
                         ),
                         _actionButton(
                           label: 'M4A → WAV',
                           icon: Icons.audio_file,
-                          onPressed: _busy ? null : () => _convertToWav(_kTestToneM4a),
+                          onPressed: (_busy || kIsWeb) ? null : () => _convertToWav(_kTestToneM4a),
                         ),
                         _actionButton(
                           label: 'WAV → M4A',
                           icon: Icons.audio_file,
-                          onPressed: _busy ? null : () => _convertToM4a(_kTestToneWav),
+                          onPressed: (_busy || kIsWeb) ? null : () => _convertToM4a(_kTestToneWav),
                         ),
                       ],
                     ),
@@ -557,15 +594,16 @@ class _MyAppState extends State<MyApp> {
                       title: 'Info & Analysis',
                       icon: Icons.analytics_outlined,
                       children: [
+                        if (kIsWeb) _webUnsupportedNote(),
                         _actionButton(
                           label: 'Get Audio Info (MP3)',
                           icon: Icons.info_outline,
-                          onPressed: _busy ? null : () => _getAudioInfo(_kTestToneMp3),
+                          onPressed: (_busy || kIsWeb) ? null : () => _getAudioInfo(_kTestToneMp3),
                         ),
                         _actionButton(
                           label: 'Get Waveform (MP3)',
                           icon: Icons.graphic_eq,
-                          onPressed: _busy ? null : () => _getWaveform(_kTestToneMp3),
+                          onPressed: (_busy || kIsWeb) ? null : () => _getWaveform(_kTestToneMp3),
                         ),
                       ],
                     ),
@@ -573,10 +611,11 @@ class _MyAppState extends State<MyApp> {
                       title: 'Trim',
                       icon: Icons.content_cut,
                       children: [
+                        if (kIsWeb) _webUnsupportedNote(),
                         _actionButton(
                           label: 'Trim MP3 (0.2s – 0.8s) → WAV',
                           icon: Icons.content_cut,
-                          onPressed: _busy ? null : () => _trimAudio(_kTestToneMp3),
+                          onPressed: (_busy || kIsWeb) ? null : () => _trimAudio(_kTestToneMp3),
                         ),
                       ],
                     ),
