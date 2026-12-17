@@ -265,6 +265,8 @@ try {
 | `AudioConversionException` | `AudioDecoderException` |
 | `AudioDecoder()` | Nothing: call the static methods directly |
 
+If you wrote your own platform implementation by extending `AudioDecoderPlatform`: `trimAudio` and `trimAudioBytes` are gone from it too. Override `trim` and `trimBytes` instead.
+
 ## Supported formats
 
 The `needsConversion` helper recognizes these extensions:

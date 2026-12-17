@@ -49,12 +49,6 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     throw UnimplementedError('getAudioInfo() has not been implemented.');
   }
 
-  /// Writes the range [start]–[end] of [inputPath] to [outputPath], in the
-  /// format given by its extension, and returns [outputPath].
-  Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) {
-    throw UnimplementedError('trimAudio() has not been implemented.');
-  }
-
   /// Returns [numberOfSamples] amplitudes in the range 0.0–1.0 for the file at [path].
   Future<List<double>> getWaveform(
     String path,
@@ -84,18 +78,6 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
   /// Returns metadata about the audio in [inputData].
   Future<AudioInfo> getAudioInfoBytes(Uint8List inputData, String formatHint) {
     throw UnimplementedError('getAudioInfoBytes() has not been implemented.');
-  }
-
-  /// Returns the range [start]–[end] of [inputData], encoded as [outputFormat]
-  /// (`'wav'` or `'m4a'`, the `AudioFormat.wireValue`).
-  Future<Uint8List> trimAudioBytes(
-    Uint8List inputData,
-    String formatHint,
-    Duration start,
-    Duration end, {
-    String outputFormat = 'wav',
-  }) {
-    throw UnimplementedError('trimAudioBytes() has not been implemented.');
   }
 
   /// Returns [numberOfSamples] amplitudes in the range 0.0–1.0 for [inputData].
@@ -183,7 +165,7 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     Duration end, {
     ProgressCallback? onProgress,
   }) {
-    return trimAudio(inputPath, outputPath, start, end);
+    throw UnimplementedError('trim() has not been implemented.');
   }
 
   /// Returns the range [start]–[end] of [inputData], encoded as [outputFormat].
@@ -197,6 +179,6 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     AudioFormat outputFormat = AudioFormat.wav,
     ProgressCallback? onProgress,
   }) {
-    return trimAudioBytes(inputData, formatHint, start, end, outputFormat: outputFormat.wireValue);
+    throw UnimplementedError('trimBytes() has not been implemented.');
   }
 }

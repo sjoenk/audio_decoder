@@ -132,16 +132,6 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
   }
 
   @override
-  Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) {
-    return _invoke('trimAudio', {
-      'inputPath': inputPath,
-      'outputPath': outputPath,
-      'startMs': start.inMilliseconds,
-      'endMs': end.inMilliseconds,
-    }, (reply) => reply as String);
-  }
-
-  @override
   Future<List<double>> getWaveform(
     String path,
     int numberOfSamples, {
@@ -187,23 +177,6 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       'inputData': inputData,
       'formatHint': formatHint,
     }, _parseAudioInfo);
-  }
-
-  @override
-  Future<Uint8List> trimAudioBytes(
-    Uint8List inputData,
-    String formatHint,
-    Duration start,
-    Duration end, {
-    String outputFormat = 'wav',
-  }) {
-    return _invoke('trimAudioBytes', {
-      'inputData': inputData,
-      'formatHint': formatHint,
-      'startMs': start.inMilliseconds,
-      'endMs': end.inMilliseconds,
-      'outputFormat': outputFormat,
-    }, (reply) => reply as Uint8List);
   }
 
   @override

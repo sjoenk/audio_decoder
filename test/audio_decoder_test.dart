@@ -26,8 +26,13 @@ final class MockAudioDecoderPlatform extends AudioDecoderPlatform with MockPlatf
   );
 
   @override
-  Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) =>
-      Future.value(outputPath);
+  Future<String> trim(
+    String inputPath,
+    String outputPath,
+    Duration start,
+    Duration end, {
+    ProgressCallback? onProgress,
+  }) => Future.value(outputPath);
 
   WaveformNormalization? lastNormalization;
 
@@ -71,14 +76,15 @@ final class MockAudioDecoderPlatform extends AudioDecoderPlatform with MockPlatf
   );
 
   @override
-  Future<Uint8List> trimAudioBytes(
+  Future<Uint8List> trimBytes(
     Uint8List inputData,
     String formatHint,
     Duration start,
     Duration end, {
-    String outputFormat = 'wav',
+    AudioFormat outputFormat = AudioFormat.wav,
+    ProgressCallback? onProgress,
   }) {
-    lastOutputFormat = outputFormat;
+    lastOutputFormat = outputFormat.wireValue;
     return Future.value(Uint8List.fromList([0x52, 0x49, 0x46, 0x46]));
   }
 
