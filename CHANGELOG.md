@@ -1,3 +1,16 @@
+## 0.9.4
+
+A patch release with two fixes for missing system components. The API is the same as 0.9.3. 0.8.2 and 0.7.5 have the same fixes.
+
+**Linux**
+
+* M4A output falls back to `fdkaacenc` or `voaacenc` when gst-libav's `avenc_aac` is not installed, and fails before decoding with a clear message when no AAC encoder is available. The requested bit rate is applied to whichever encoder is used. Based on the fallback by Jinwoo Lee (@potatosalad775).
+* The README's install line includes `gstreamer1.0-libav`.
+
+**Windows**
+
+* Apps start on Windows N editions without the Media Feature Pack. The plugin's calls then fail with a message that says to install it.
+
 ## 0.9.3
 
 Nothing breaks for apps in this release. Platform implementations that extend `AudioDecoderPlatform` need a small change; see below.
