@@ -1,7 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:audio_decoder/audio_decoder_method_channel.dart';
-import 'package:audio_decoder/audio_conversion_exception.dart';
+import 'package:audio_decoder/audio_decoder_exception.dart';
+import 'package:audio_decoder/audio_format.dart';
 import 'package:audio_decoder/waveform_normalization.dart';
 
 void main() {
@@ -66,7 +67,7 @@ void main() {
     );
   });
 
-  test('convertToWav throws AudioConversionException on PlatformException', () async {
+  test('convertToWav throws AudioDecoderException on PlatformException', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
       MethodCall methodCall,
     ) async {
@@ -78,8 +79,46 @@ void main() {
 
     expect(
       () => platform.convertToWav('/input/missing.mp3', '/output/test.wav'),
-      throwsA(isA<AudioConversionException>()),
+      throwsA(isA<AudioDecoderException>()),
     );
+  });
+
+  test('AudioDecoderException carries the platform error code and details', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      MethodCall methodCall,
+    ) async {
+      throw PlatformException(code: 'TRIM_ERROR', message: 'Bad range', details: 'more');
+    });
+
+    await expectLater(
+      platform.trimAudio('/in.mp3', '/out.wav', Duration.zero, const Duration(seconds: 1)),
+      throwsA(
+        isA<AudioDecoderException>()
+            .having((e) => e.code, 'code', 'TRIM_ERROR')
+            .having((e) => e.message, 'message', 'Bad range')
+            .having((e) => e.details, 'details', 'more'),
+      ),
+    );
+  });
+
+  test('an unexpected native reply becomes an AudioDecoderException', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      MethodCall methodCall,
+    ) async {
+      return {'durationMs': 'not a number'};
+    });
+
+    await expectLater(platform.getAudioInfo('/in.mp3'), throwsA(isA<AudioDecoderException>()));
+  });
+
+  test('getWaveform accepts integer amplitudes from native code', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      MethodCall methodCall,
+    ) async {
+      return [0, 0.5, 1];
+    });
+
+    expect(await platform.getWaveform('/in.mp3', 3), [0.0, 0.5, 1.0]);
   });
 
   test('convertToM4a sends correct arguments and returns path', () async {
@@ -182,7 +221,7 @@ void main() {
     );
   });
 
-  test('getWaveform converts native PlatformException to AudioConversionException', () async {
+  test('getWaveform converts native PlatformException to AudioDecoderException', () async {
     // Exercises the error path the native side uses for any failure during
     // waveform extraction, including the explicit throw on an unrecognized
     // normalization value. That defense-in-depth branch is unreachable
@@ -200,7 +239,7 @@ void main() {
 
     expect(
       () => platform.getWaveform('/input/test.mp3', 50),
-      throwsA(isA<AudioConversionException>()),
+      throwsA(isA<AudioDecoderException>()),
     );
   });
 
@@ -213,7 +252,7 @@ void main() {
 
     expect(
       () => platform.convertToWav('/input/test.mp3', '/output/test.wav'),
-      throwsA(isA<AudioConversionException>()),
+      throwsA(isA<AudioDecoderException>()),
     );
   });
 
@@ -229,7 +268,7 @@ void main() {
 
     expect(
       () => platform.getAudioInfo('/input/missing.mp3'),
-      throwsA(isA<AudioConversionException>()),
+      throwsA(isA<AudioDecoderException>()),
     );
   });
 
@@ -313,6 +352,23 @@ void main() {
       expect(result, trimmed);
     });
 
+    test('trimAudioBytes sends m4a as outputFormat', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        MethodCall methodCall,
+      ) async {
+        expect(methodCall.arguments['outputFormat'], 'm4a');
+        return Uint8List(1);
+      });
+
+      await platform.trimAudioBytes(
+        testInput,
+        'mp3',
+        Duration.zero,
+        const Duration(seconds: 1),
+        outputFormat: 'm4a',
+      );
+    });
+
     test('getWaveformBytes sends correct arguments and returns list', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         MethodCall methodCall,
@@ -346,7 +402,7 @@ void main() {
       );
     });
 
-    test('getWaveformBytes converts native PlatformException to AudioConversionException', () async {
+    test('getWaveformBytes converts native PlatformException to AudioDecoderException', () async {
       // Same defence-in-depth coverage as getWaveform — verifies the error
       // path triggered by any native throw (including unknown normalization).
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
@@ -360,11 +416,11 @@ void main() {
 
       expect(
         () => platform.getWaveformBytes(testInput, 'mp3', 50),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 
-    test('convertToWavBytes throws AudioConversionException on PlatformException', () async {
+    test('convertToWavBytes throws AudioDecoderException on PlatformException', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         MethodCall methodCall,
       ) async {
@@ -373,7 +429,7 @@ void main() {
 
       expect(
         () => platform.convertToWavBytes(testInput, 'mp3'),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 
@@ -386,7 +442,7 @@ void main() {
 
       expect(
         () => platform.convertToWavBytes(testInput, 'mp3'),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 
@@ -432,6 +488,117 @@ void main() {
 
       final result = await platform.convertToWavBytes(testInput, 'mp3');
       expect(result, wavBytes);
+    });
+  });
+
+  group('convertTo and progress', () {
+    const progressChannel = EventChannel('audio_decoder/progress');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    MockStreamHandlerEventSink? sink;
+    var listening = false;
+
+    setUp(() {
+      sink = null;
+      listening = false;
+      messenger.setMockStreamHandler(
+        progressChannel,
+        MockStreamHandler.inline(
+          onListen: (arguments, events) {
+            sink = events;
+            listening = true;
+          },
+          onCancel: (arguments) => listening = false,
+        ),
+      );
+    });
+
+    tearDown(() => messenger.setMockStreamHandler(progressChannel, null));
+
+    test('convertTo M4A sends the M4A settings to convertToM4a', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        expect(call.method, 'convertToM4a');
+        expect(call.arguments['sampleRate'], 48000);
+        expect(call.arguments['channels'], 1);
+        expect(call.arguments['bitRate'], 96000);
+        expect(call.arguments.containsKey('bitDepth'), false);
+        expect(call.arguments.containsKey('progressId'), false);
+        return '/out.m4a';
+      });
+
+      final result = await platform.convertTo(
+        '/in.mp3',
+        '/out.m4a',
+        format: AudioFormat.m4a,
+        sampleRate: 48000,
+        channels: 1,
+        bitRate: 96000,
+      );
+      expect(result, '/out.m4a');
+      expect(listening, isFalse, reason: 'No progress requested, so no listener');
+    });
+
+    test('convertTo WAV sends bitDepth to convertToWav', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        expect(call.method, 'convertToWav');
+        expect(call.arguments['bitDepth'], 24);
+        expect(call.arguments.containsKey('bitRate'), false);
+        return '/out.wav';
+      });
+
+      await platform.convertTo('/in.mp3', '/out.wav', format: AudioFormat.wav, bitDepth: 24, bitRate: 1);
+    });
+
+    test('progress events for the call reach onProgress, ending at 1.0', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        final id = call.arguments['progressId'] as int;
+        sink!.success({'id': id, 'progress': 0.25});
+        sink!.success({'id': id + 1000, 'progress': 0.9}); // another call
+        sink!.success({'id': id, 'progress': 0.5});
+        sink!.success({'id': id, 'progress': 0.4}); // never goes back
+        await Future<void>.delayed(Duration.zero);
+        return Uint8List(1);
+      });
+
+      final progress = <double>[];
+      await platform.convertToBytes(
+        Uint8List(1),
+        'mp3',
+        format: AudioFormat.wav,
+        onProgress: progress.add,
+      );
+
+      expect(progress, [0.25, 0.5, 1.0]);
+      await Future<void>.delayed(Duration.zero);
+      expect(listening, isFalse, reason: 'The listener is removed after the last call');
+    });
+
+    test('a failed call reports no final progress', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        throw PlatformException(code: 'TRIM_ERROR', message: 'Bad');
+      });
+
+      final progress = <double>[];
+      await expectLater(
+        platform.trim('/in.mp3', '/out.wav', Duration.zero, const Duration(seconds: 1), onProgress: progress.add),
+        throwsA(isA<AudioDecoderException>()),
+      );
+      expect(progress, isEmpty);
+    });
+
+    test('trimBytes sends the AudioFormat wire value', () async {
+      messenger.setMockMethodCallHandler(channel, (MethodCall call) async {
+        expect(call.method, 'trimAudioBytes');
+        expect(call.arguments['outputFormat'], 'm4a');
+        return Uint8List(1);
+      });
+
+      await platform.trimBytes(
+        Uint8List(1),
+        'mp3',
+        Duration.zero,
+        const Duration(seconds: 1),
+        outputFormat: AudioFormat.m4a,
+      );
     });
   });
 }

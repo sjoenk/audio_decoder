@@ -1,12 +1,15 @@
 #ifndef FLUTTER_PLUGIN_AUDIO_DECODER_PLUGIN_H_
 #define FLUTTER_PLUGIN_AUDIO_DECODER_PLUGIN_H_
 
+#include <flutter/event_channel.h>
+#include <flutter/event_sink.h>
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/encodable_value.h>
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <fstream>
 #include <vector>
@@ -28,17 +31,35 @@ class AudioDecoderPlugin : public flutter::Plugin {
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
  private:
+  /// Receives the progress of a decode, from 0.0 to 1.0.
+  using ProgressFn = std::function<void(double)>;
+
+  /// Progress callback for the call with the "progressId" argument in args,
+  /// reporting at most once per percent on the progress event channel;
+  /// nullptr without an id.
+  ProgressFn ProgressOf(const flutter::EncodableMap* args);
+
+  std::unique_ptr<flutter::EventChannel<flutter::EncodableValue>> progressChannel_;
+  std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> progressSink_;
+  std::mutex progressMutex_;
+
   std::string ConvertToWav(const std::string& inputPath,
                            const std::string& outputPath,
                            int targetSampleRate = -1,
                            int targetChannels = -1,
-                           int targetBitDepth = -1);
+                           int targetBitDepth = -1,
+                           const ProgressFn& onProgress = nullptr);
   std::string ConvertToM4a(const std::string& inputPath,
-                           const std::string& outputPath);
+                           const std::string& outputPath,
+                           int targetSampleRate = -1,
+                           int targetChannels = -1,
+                           int bitRate = 128000,
+                           const ProgressFn& onProgress = nullptr);
   flutter::EncodableMap GetAudioInfo(const std::string& path);
   std::string TrimAudio(const std::string& inputPath,
                         const std::string& outputPath,
-                        int64_t startMs, int64_t endMs);
+                        int64_t startMs, int64_t endMs,
+                        const ProgressFn& onProgress = nullptr);
   flutter::EncodableList GetWaveform(const std::string& path,
                                      int numberOfSamples,
                                      const std::string& normalization = "perFile");
@@ -59,7 +80,8 @@ class AudioDecoderPlugin : public flutter::Plugin {
                           int64_t startMs = -1, int64_t endMs = -1,
                           int targetSampleRate = -1,
                           int targetChannels = -1,
-                          int targetBitDepth = -1);
+                          int targetBitDepth = -1,
+                          const ProgressFn& onProgress = nullptr);
 
   /// Streaming decode: calls onChunk for each decoded PCM buffer. When
   /// onFormat is set it is invoked once with the output format before the
@@ -71,7 +93,8 @@ class AudioDecoderPlugin : public flutter::Plugin {
       int64_t startMs = -1, int64_t endMs = -1,
       int targetSampleRate = -1, int targetChannels = -1,
       int targetBitDepth = -1,
-      const std::function<void(const PcmInfo&)>& onFormat = nullptr);
+      const std::function<void(const PcmInfo&)>& onFormat = nullptr,
+      const ProgressFn& onProgress = nullptr);
 
   // Temp file helpers for bytes-based API
   std::string WriteTempFile(const std::vector<uint8_t>& data,

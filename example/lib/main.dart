@@ -70,7 +70,7 @@ class _MyAppState extends State<MyApp> {
             'Output: ${result.split('/').last}\n'
             'Size: ${(outputSize / 1024).toStringAsFixed(1)} KB';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Conversion failed: $e';
@@ -109,7 +109,7 @@ class _MyAppState extends State<MyApp> {
             'Output: ${result.split('/').last}\n'
             'Size: ${(outputSize / 1024).toStringAsFixed(1)} KB';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Conversion failed: $e';
@@ -143,7 +143,7 @@ class _MyAppState extends State<MyApp> {
             'Bit rate: ${info.bitRate} bps\n'
             'Format: ${info.format}';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Get info failed: $e';
@@ -167,11 +167,11 @@ class _MyAppState extends State<MyApp> {
       final inputSize = File(inputPath).lengthSync();
       final outputPath = '${Directory.systemTemp.path}/trimmed.wav';
       // Extract a time range from audio file
-      final result = await AudioDecoder.trimAudio(
+      final result = await AudioDecoder.trim(
         inputPath,
         outputPath,
-        const Duration(milliseconds: 200),
-        const Duration(milliseconds: 800),
+        start: const Duration(milliseconds: 200),
+        end: const Duration(milliseconds: 800),
       );
       final outputSize = await File(result).length();
 
@@ -183,7 +183,7 @@ class _MyAppState extends State<MyApp> {
             'Output: ${result.split('/').last}\n'
             'Size: ${(outputSize / 1024).toStringAsFixed(1)} KB';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Trim failed: $e';
@@ -222,7 +222,7 @@ class _MyAppState extends State<MyApp> {
             'Waveform [${normalization.name}] '
             '(${waveform.length} samples, peak ${peak.toStringAsFixed(3)})';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Waveform failed: $e';
@@ -267,7 +267,7 @@ class _MyAppState extends State<MyApp> {
             'Output: ${wavBytes.length} bytes\n'
             'Size: ${(wavBytes.length / 1024).toStringAsFixed(1)} KB';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Bytes conversion failed: $e';
@@ -303,7 +303,7 @@ class _MyAppState extends State<MyApp> {
             'PCM output: ${pcmBytes.length} bytes (headerless)\n'
             'Header stripped: ${wavBytes.length - pcmBytes.length} bytes';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Raw PCM conversion failed: $e';
@@ -338,7 +338,7 @@ class _MyAppState extends State<MyApp> {
             'Bit rate: ${info.bitRate} bps\n'
             'Format: ${info.format}';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Bytes info failed: $e';
@@ -361,7 +361,7 @@ class _MyAppState extends State<MyApp> {
 
     try {
       final inputBytes = await _loadAssetBytes(assetPath);
-      final trimmedBytes = await AudioDecoder.trimAudioBytes(
+      final trimmedBytes = await AudioDecoder.trimBytes(
         inputBytes,
         formatHint: ext,
         start: const Duration(milliseconds: 200),
@@ -376,7 +376,7 @@ class _MyAppState extends State<MyApp> {
             'Output: ${trimmedBytes.length} bytes\n'
             'Size: ${(trimmedBytes.length / 1024).toStringAsFixed(1)} KB';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Bytes trim failed: $e';
@@ -418,7 +418,7 @@ class _MyAppState extends State<MyApp> {
             'Bytes API: Waveform [${normalization.name}] '
             '(${waveform.length} samples, peak ${peak.toStringAsFixed(3)})';
       });
-    } on AudioConversionException catch (e) {
+    } on AudioDecoderException catch (e) {
       setState(() {
         _statusType = _StatusType.error;
         _status = 'Bytes waveform failed: $e';

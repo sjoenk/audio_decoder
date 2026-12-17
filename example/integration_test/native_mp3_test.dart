@@ -230,11 +230,11 @@ void main() {
         await setNativeMp3(true);
         final input = await copyAsset('mp3_vbr_stereo_44k.mp3');
         final out = '${tempDir.path}/trim.wav';
-        await AudioDecoder.trimAudio(
+        await AudioDecoder.trim(
           input,
           out,
-          const Duration(milliseconds: 1000),
-          const Duration(milliseconds: 3500),
+          start: const Duration(milliseconds: 1000),
+          end: const Duration(milliseconds: 3500),
         );
         final wav = await File(out).readAsBytes();
         validateWavHeader(wav);

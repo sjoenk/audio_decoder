@@ -280,6 +280,138 @@ void main() {
     );
   });
 
+  // ── 3b. convertTo, convertToBytes and progress ─────────────────────
+
+  group('convertTo', () {
+    /// Collects progress values and checks that they only go up and end at 1.0.
+    List<double> checkedProgress(List<double> values) {
+      expect(values, isNotEmpty);
+      expect(values.last, 1.0);
+      for (var i = 1; i < values.length; i++) {
+        expect(values[i], greaterThan(values[i - 1]));
+      }
+      return values;
+    }
+
+    testWidgets('WAV with sample rate, channels and bit depth', (
+      WidgetTester tester,
+    ) async {
+      final inputPath = await copyAssetToTemp('test_tone.mp3');
+      final outputPath = tempOutputPath('convert_to_wav', 'wav');
+
+      await AudioDecoder.convertTo(
+        inputPath,
+        outputPath,
+        format: AudioFormat.wav,
+        sampleRate: 22050,
+        channels: 1,
+        options: const WavOptions(bitDepth: 24),
+      );
+
+      final header = validateWavHeader(await File(outputPath).readAsBytes());
+      expect(header['sampleRate'], 22050);
+      expect(header['channels'], 1);
+      expect(header['bitsPerSample'], 24);
+    });
+
+    testWidgets('M4A with sample rate, channels and bit rate', (
+      WidgetTester tester,
+    ) async {
+      // A 44.1 kHz mono source, converted to 48 kHz stereo: both rates are
+      // ones every platform's AAC encoder accepts.
+      final inputPath = '${tempDir.path}/convert_to_m4a_input.wav';
+      await writePcmWavFile(path: inputPath, frameCount: 44100 * 5);
+      final outputPath = tempOutputPath('convert_to_m4a', 'm4a');
+
+      await AudioDecoder.convertTo(
+        inputPath,
+        outputPath,
+        format: AudioFormat.m4a,
+        sampleRate: 48000,
+        channels: 2,
+        options: const M4aOptions(bitRate: 96000),
+      );
+
+      final info = await AudioDecoder.getAudioInfo(outputPath);
+      expect(info.sampleRate, 48000);
+      expect(info.channels, 2);
+      expect(info.duration.inMilliseconds, closeTo(5000, 200));
+    });
+
+    testWidgets('reports progress up to 1.0', (
+      WidgetTester tester,
+    ) async {
+      final inputPath = '${tempDir.path}/progress_input.wav';
+      await writePcmWavFile(path: inputPath, frameCount: 44100 * 30);
+
+      final wavProgress = <double>[];
+      await AudioDecoder.convertTo(
+        inputPath,
+        tempOutputPath('progress', 'wav'),
+        format: AudioFormat.wav,
+        sampleRate: 22050,
+        onProgress: wavProgress.add,
+      );
+      checkedProgress(wavProgress);
+      expect(wavProgress.length, greaterThan(2), reason: 'Expected progress before the end');
+
+      final m4aProgress = <double>[];
+      await AudioDecoder.convertTo(
+        inputPath,
+        tempOutputPath('progress', 'm4a'),
+        format: AudioFormat.m4a,
+        onProgress: m4aProgress.add,
+      );
+      checkedProgress(m4aProgress);
+      expect(m4aProgress.length, greaterThan(2), reason: 'Expected progress before the end');
+
+      final trimProgress = <double>[];
+      await AudioDecoder.trim(
+        inputPath,
+        tempOutputPath('progress_trim', 'wav'),
+        start: const Duration(seconds: 5),
+        end: const Duration(seconds: 25),
+        onProgress: trimProgress.add,
+      );
+      checkedProgress(trimProgress);
+    });
+
+    testWidgets('convertToBytes encodes M4A with settings and reports progress', (
+      WidgetTester tester,
+    ) async {
+      final input = await File(await copyAssetToTemp('test_tone.mp3')).readAsBytes();
+      final progress = <double>[];
+
+      final bytes = await AudioDecoder.convertToBytes(
+        input,
+        formatHint: 'mp3',
+        format: AudioFormat.m4a,
+        channels: 1,
+        options: const M4aOptions(bitRate: 64000),
+        onProgress: progress.add,
+      );
+
+      expect(bytes.length, greaterThan(0));
+      checkedProgress(progress);
+      final info = await AudioDecoder.getAudioInfoBytes(bytes, formatHint: 'm4a');
+      expect(info.channels, 1);
+    });
+
+    testWidgets('convertToBytes without header returns raw PCM', (
+      WidgetTester tester,
+    ) async {
+      final input = await File(await copyAssetToTemp('test_tone.wav')).readAsBytes();
+      final withHeader = await AudioDecoder.convertToBytes(input, formatHint: 'wav', format: AudioFormat.wav);
+      final raw = await AudioDecoder.convertToBytes(
+        input,
+        formatHint: 'wav',
+        format: AudioFormat.wav,
+        options: const WavOptions(includeHeader: false),
+      );
+      expect(raw.length, withHeader.length - 44);
+    });
+  });
+
   // ── 4. getAudioInfo ─────────────────────────────────────────────────
 
   group('getAudioInfo', () {
@@ -324,11 +456,11 @@ void main() {
 
       // Trim to 0.2s – 0.8s
       final trimmedPath = tempOutputPath('trim_partial', 'wav');
-      await AudioDecoder.trimAudio(
+      await AudioDecoder.trim(
         inputPath,
         trimmedPath,
-        const Duration(milliseconds: 200),
-        const Duration(milliseconds: 800),
+        start: const Duration(milliseconds: 200),
+        end: const Duration(milliseconds: 800),
       );
 
       final trimmedFile = File(trimmedPath);
@@ -528,7 +660,7 @@ void main() {
         mp3Bytes,
         formatHint: 'mp3',
       );
-      final trimmedBytes = await AudioDecoder.trimAudioBytes(
+      final trimmedBytes = await AudioDecoder.trimBytes(
         mp3Bytes,
         formatHint: 'mp3',
         start: const Duration(milliseconds: 200),
@@ -600,7 +732,7 @@ void main() {
   // ── 8. Error handling ───────────────────────────────────────────────
 
   group('Error handling', () {
-    testWidgets('non-existent file path throws AudioConversionException', (
+    testWidgets('non-existent file path throws AudioDecoderException', (
       WidgetTester tester,
     ) async {
       final bogusPath = '${Directory.systemTemp.path}/does_not_exist.mp3';
@@ -608,18 +740,18 @@ void main() {
 
       await expectLater(
         AudioDecoder.convertToWav(bogusPath, outputPath),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 
-    testWidgets('invalid/corrupt bytes throw AudioConversionException', (
+    testWidgets('invalid/corrupt bytes throw AudioDecoderException', (
       WidgetTester tester,
     ) async {
       final garbage = Uint8List.fromList(List.filled(256, 0xFF));
 
       await expectLater(
         AudioDecoder.convertToWavBytes(garbage, formatHint: 'mp3'),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 
@@ -630,7 +762,7 @@ void main() {
 
       await expectLater(
         AudioDecoder.getAudioInfo(bogusPath),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
   });

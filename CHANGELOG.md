@@ -1,3 +1,38 @@
+## 0.9.2
+
+Nothing breaks in this release. A few names are deprecated and will be removed in 1.0.0; see **Coming in 1.0.0** below.
+
+**New**
+
+* **Format settings for every output format** (#13). `convertTo` and `convertToBytes` take the output format as an `AudioFormat`, with settings for it in `WavOptions` (bit depth, header) or `M4aOptions` (bit rate). M4A output can now change the sample rate, channel count and bit rate, which `convertToM4a` could not.
+* **Progress callback** (#16). `convertTo`, `convertToBytes`, `trim` and `trimBytes` take an `onProgress` callback that receives the progress from 0.0 to 1.0, at most once per percent, and 1.0 when the call succeeds. On web, where the browser decodes in one step, it only reports 1.0.
+* `trim(input, output, start: ..., end: ...)` replaces `trimAudio`, with `start` and `end` as named parameters like the bytes API.
+* `trimBytes(..., outputFormat: AudioFormat.m4a)` replaces `trimAudioBytes`, with the new `AudioFormat` enum instead of the strings `'wav'` and `'m4a'`.
+* `AudioDecoderException` replaces `AudioConversionException`. The old name is an alias of the same class, so existing `catch` clauses keep working.
+* `AudioDecoderException.code` holds the platform's error code (such as `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and the constructor is `const`.
+* `AudioInfo` has value equality (`==` and `hashCode`).
+
+**Improvements**
+
+* `trim` and `trimBytes` reject a negative `start`, or an `end` that is not after `start`, with an `ArgumentError` before anything is decoded. Each platform used to report this in its own way.
+* Invalid arguments are reported through the returned `Future`. `convertToWav`, `convertToWavBytes`, `getWaveform` and `getWaveformBytes` used to throw their `ArgumentError` synchronously.
+* A reply from native code that cannot be read fails with an `AudioDecoderException` instead of a `TypeError`.
+* iOS and macOS encode M4A with AVAssetReader and AVAssetWriter instead of the AVAssetExportSession preset, so the sample rate, channel count and bit rate can be chosen. Without settings the output keeps the source's sample rate and channels, as before, up to 48 kHz and two channels.
+* Windows: `convertToM4a` goes through the same streaming encoder as `trimAudio` to M4A.
+* The API documentation says which methods are not available on web, and documents the methods of `AudioDecoderPlatform`.
+* For platform implementations: `AudioDecoderPlatform` has `convertTo`, `convertToBytes`, `trim` and `trimBytes`. Their default implementations call the existing methods, so implementations written for 0.9.1 keep working, without progress and M4A settings.
+
+**Coming in 1.0.0**
+
+1.0.0 removes the names deprecated in this release, and nothing else in the API breaks. Your IDE already shows a warning with the new form for each of them, so once those warnings are gone, moving to 1.0.0 needs no further changes. `convertToWav`, `convertToM4a` and their bytes versions stay.
+
+| Deprecated in 0.9.2 | Use instead |
+|---|---|
+| `trimAudio(input, output, start, end)` | `trim(input, output, start: start, end: end)` |
+| `trimAudioBytes(..., outputFormat: 'm4a')` | `trimBytes(..., outputFormat: AudioFormat.m4a)` |
+| `AudioConversionException` | `AudioDecoderException` (the same class) |
+| `AudioDecoder()` | Nothing: call the static methods directly |
+
 ## 0.9.1
 
 * **Android: built-in Kotlin, no Kotlin Gradle Plugin.** The plugin no longer applies the Kotlin Gradle Plugin (KGP) or puts it on its build classpath, so Flutter no longer warns that it "applies Kotlin Gradle Plugin (KGP)" (future Flutter versions will refuse such plugins). With AGP 9, AGP compiles the plugin's Kotlin itself; on AGP 8, or with `android.builtInKotlin=false`, the Flutter Gradle Plugin applies the app's KGP to it. Kotlin still targets JVM 17, minSdk is still 24, and nothing changes on devices.

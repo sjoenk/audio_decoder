@@ -1,18 +1,36 @@
 import 'dart:typed_data';
 
 import 'audio_decoder_platform_interface.dart';
+import 'audio_format.dart';
 import 'audio_info.dart';
+import 'format_options.dart';
 import 'waveform_normalization.dart';
 
 export 'audio_conversion_exception.dart';
+export 'audio_decoder_exception.dart';
+export 'audio_format.dart';
 export 'audio_info.dart';
+export 'format_options.dart';
 export 'waveform_normalization.dart';
 
 /// A lightweight audio decoder and converter using native platform APIs.
 ///
 /// Provides static methods for converting, trimming, analyzing, and extracting
 /// waveform data from audio files and in-memory audio bytes.
+///
+/// Every method reports failures through the returned [Future]: an
+/// [ArgumentError] for invalid arguments and an [AudioDecoderException] when
+/// the platform cannot read, decode or write the audio.
+///
+/// On web only the bytes-based methods are available; the file-based methods
+/// fail with an [UnsupportedError]. M4A output (`convertToM4aBytes`, and
+/// `trimBytes` with [AudioFormat.m4a]) is not available on web either.
 final class AudioDecoder {
+  /// [AudioDecoder] only has static methods, so there is no reason to create
+  /// one.
+  @Deprecated('AudioDecoder only has static methods. This constructor will be removed in 1.0.0.')
+  const AudioDecoder();
+
   /// Converts an audio file (MP3, M4A, AAC, etc.) to WAV format.
   ///
   /// [inputPath] is the absolute path to the source audio file.
@@ -23,14 +41,14 @@ final class AudioDecoder {
   ///
   /// Returns the output path on success.
   /// Throws [ArgumentError] if [sampleRate], [channels], or [bitDepth] is invalid.
-  /// Throws [AudioConversionException] on failure.
+  /// Throws [AudioDecoderException] on failure.
   static Future<String> convertToWav(
     String inputPath,
     String outputPath, {
     int? sampleRate,
     int? channels,
     int? bitDepth,
-  }) {
+  }) async {
     _validateWavParameters(sampleRate: sampleRate, channels: channels, bitDepth: bitDepth);
     return AudioDecoderPlatform.instance.convertToWav(
       inputPath,
@@ -41,13 +59,120 @@ final class AudioDecoder {
     );
   }
 
+  /// Converts an audio file to [format].
+  ///
+  /// [inputPath] is the absolute path to the source audio file, in any format
+  /// the platform can decode. [outputPath] is the absolute path where the
+  /// output will be written.
+  /// [sampleRate] and [channels] optionally set the output sample rate and
+  /// channel count; they default to the source's.
+  /// [options] holds settings for one format: [WavOptions] (bit depth) or
+  /// [M4aOptions] (bit rate). It must match [format].
+  /// [onProgress] receives the progress from 0.0 to 1.0.
+  ///
+  /// M4A output is AAC-LC. Encoders accept common rates from 8000 to 48000
+  /// Hz and one or two channels; on Windows the rate must be 44100 or 48000.
+  ///
+  /// Returns the output path on success.
+  /// Throws [ArgumentError] if an argument is invalid, or if [options] is a
+  /// [WavOptions] with `includeHeader: false` (only [convertToBytes] can leave
+  /// out the header).
+  /// Throws [AudioDecoderException] on failure.
+  static Future<String> convertTo(
+    String inputPath,
+    String outputPath, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    FormatOptions? options,
+    ProgressCallback? onProgress,
+  }) async {
+    _validateFormatOptions(format, options);
+    if (options case WavOptions(includeHeader: false)) {
+      throw ArgumentError.value(options, 'options', 'includeHeader: false is only supported by convertToBytes');
+    }
+    _validateOutputParameters(format, sampleRate: sampleRate, channels: channels, options: options);
+    return AudioDecoderPlatform.instance.convertTo(
+      inputPath,
+      outputPath,
+      format: format,
+      sampleRate: sampleRate,
+      channels: channels,
+      bitDepth: options is WavOptions ? options.bitDepth : null,
+      bitRate: options is M4aOptions ? options.bitRate : null,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Converts audio bytes to [format].
+  ///
+  /// [inputData] is the raw bytes of the source audio file, and [formatHint]
+  /// its format (e.g., 'mp3', 'm4a').
+  /// [sampleRate], [channels] and [options] work as in [convertTo]; with
+  /// `WavOptions(includeHeader: false)` the result is raw interleaved PCM.
+  /// [onProgress] receives the progress from 0.0 to 1.0.
+  ///
+  /// [AudioFormat.m4a] is not available on web.
+  ///
+  /// Returns the encoded bytes.
+  /// Throws [ArgumentError] if an argument is invalid.
+  /// Throws [AudioDecoderException] on failure.
+  static Future<Uint8List> convertToBytes(
+    Uint8List inputData, {
+    required String formatHint,
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    FormatOptions? options,
+    ProgressCallback? onProgress,
+  }) async {
+    _validateFormatOptions(format, options);
+    _validateOutputParameters(format, sampleRate: sampleRate, channels: channels, options: options);
+    return AudioDecoderPlatform.instance.convertToBytes(
+      inputData,
+      formatHint,
+      format: format,
+      sampleRate: sampleRate,
+      channels: channels,
+      bitDepth: options is WavOptions ? options.bitDepth : null,
+      includeHeader: options is WavOptions ? options.includeHeader : true,
+      bitRate: options is M4aOptions ? options.bitRate : null,
+      onProgress: onProgress,
+    );
+  }
+
+  static void _validateFormatOptions(AudioFormat format, FormatOptions? options) {
+    if (options != null && options.format != format) {
+      throw ArgumentError.value(options, 'options', 'Must be options for $format');
+    }
+  }
+
+  static void _validateOutputParameters(
+    AudioFormat format, {
+    int? sampleRate,
+    int? channels,
+    FormatOptions? options,
+  }) {
+    switch (options) {
+      case WavOptions(:final bitDepth):
+        _validateWavParameters(sampleRate: sampleRate, channels: channels, bitDepth: bitDepth);
+      case M4aOptions(:final bitRate):
+        _validateWavParameters(sampleRate: sampleRate, channels: channels);
+        if (bitRate < 8000 || bitRate > 320000) {
+          throw ArgumentError.value(bitRate, 'bitRate', 'Must be between 8000 and 320000');
+        }
+      case null:
+        _validateWavParameters(sampleRate: sampleRate, channels: channels);
+    }
+  }
+
   /// Converts an audio file (MP3, WAV, FLAC, etc.) to M4A (AAC) format.
   ///
   /// [inputPath] is the absolute path to the source audio file.
   /// [outputPath] is the absolute path where the M4A file will be written.
   ///
   /// Returns the output path on success.
-  /// Throws [AudioConversionException] on failure.
+  /// Throws [AudioDecoderException] on failure.
   static Future<String> convertToM4a(String inputPath, String outputPath) {
     return AudioDecoderPlatform.instance.convertToM4a(inputPath, outputPath);
   }
@@ -55,7 +180,7 @@ final class AudioDecoder {
   /// Returns metadata about the audio file at [path].
   ///
   /// Includes duration, sample rate, channel count, bit rate, and format.
-  /// Throws [AudioConversionException] if the file cannot be read.
+  /// Throws [AudioDecoderException] if the file cannot be read.
   static Future<AudioInfo> getAudioInfo(String path) {
     return AudioDecoderPlatform.instance.getAudioInfo(path);
   }
@@ -65,18 +190,38 @@ final class AudioDecoder {
   /// [inputPath] is the absolute path to the source audio file.
   /// [outputPath] is the absolute path where the trimmed file will be written.
   /// The output format is determined by the file extension (.wav or .m4a).
-  /// [start] and [end] define the time range to extract.
+  /// [start] and [end] define the time range to extract, with millisecond
+  /// precision.
+  ///
+  /// [onProgress] receives the progress from 0.0 to 1.0.
   ///
   /// Returns the output path on success.
-  /// Throws [AudioConversionException] on failure.
-  static Future<String> trimAudio(
+  /// Throws [ArgumentError] if [start] is negative or [end] is not after [start].
+  /// Throws [AudioDecoderException] on failure.
+  static Future<String> trim(
     String inputPath,
-    String outputPath,
-    Duration start,
-    Duration end,
-  ) {
-    return AudioDecoderPlatform.instance.trimAudio(inputPath, outputPath, start, end);
+    String outputPath, {
+    required Duration start,
+    required Duration end,
+    ProgressCallback? onProgress,
+  }) async {
+    _validateTrimRange(start, end);
+    return AudioDecoderPlatform.instance.trim(inputPath, outputPath, start, end, onProgress: onProgress);
   }
+
+  /// Trims the audio file to the specified time range.
+  ///
+  /// Unlike [trim], it leaves checking the range to the platform.
+  ///
+  /// Use [trim] instead, which takes `start:` and `end:` as named parameters:
+  /// `trimAudio(input, output, start, end)` becomes
+  /// `trim(input, output, start: start, end: end)`.
+  @Deprecated(
+    'Use trim(inputPath, outputPath, start: start, end: end) instead. '
+    'trimAudio will be removed in 1.0.0.',
+  )
+  static Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) =>
+      AudioDecoderPlatform.instance.trimAudio(inputPath, outputPath, start, end);
 
   /// Extracts waveform amplitude data from the audio file.
   ///
@@ -89,12 +234,12 @@ final class AudioDecoder {
   /// [WaveformNormalization.absolute] when you want to compare loudness across
   /// multiple tracks (a quiet recording will visibly look quieter).
   ///
-  /// Throws [AudioConversionException] if the file cannot be decoded.
+  /// Throws [AudioDecoderException] if the file cannot be decoded.
   static Future<List<double>> getWaveform(
     String path, {
     int numberOfSamples = 100,
     WaveformNormalization normalization = WaveformNormalization.perFile,
-  }) {
+  }) async {
     _validateNumberOfSamples(numberOfSamples);
     return AudioDecoderPlatform.instance.getWaveform(
       path,
@@ -121,7 +266,7 @@ final class AudioDecoder {
   ///
   /// The native decoders may support additional formats beyond this list.
   /// You can always call [convertToWav] directly — it will throw an
-  /// [AudioConversionException] if the platform cannot decode the file.
+  /// [AudioDecoderException] if the platform cannot decode the file.
   static const supportedExtensions = {
     '.mp3',
     '.m4a',
@@ -165,7 +310,7 @@ final class AudioDecoder {
   ///
   /// Returns the WAV file bytes (or raw PCM bytes if [includeHeader] is false).
   /// Throws [ArgumentError] if [sampleRate], [channels], or [bitDepth] is invalid.
-  /// Throws [AudioConversionException] on failure.
+  /// Throws [AudioDecoderException] on failure.
   static Future<Uint8List> convertToWavBytes(
     Uint8List inputData, {
     required String formatHint,
@@ -173,7 +318,7 @@ final class AudioDecoder {
     int? channels,
     int? bitDepth,
     bool includeHeader = true,
-  }) {
+  }) async {
     _validateWavParameters(sampleRate: sampleRate, channels: channels, bitDepth: bitDepth);
     return AudioDecoderPlatform.instance.convertToWavBytes(
       inputData,
@@ -191,7 +336,7 @@ final class AudioDecoder {
   /// [formatHint] indicates the input format (e.g., 'mp3', 'wav', 'flac').
   ///
   /// Returns the M4A file bytes.
-  /// Throws [AudioConversionException] on failure.
+  /// Throws [AudioDecoderException] on failure.
   static Future<Uint8List> convertToM4aBytes(Uint8List inputData, {required String formatHint}) {
     return AudioDecoderPlatform.instance.convertToM4aBytes(inputData, formatHint);
   }
@@ -200,7 +345,7 @@ final class AudioDecoder {
   ///
   /// [formatHint] indicates the input format (e.g., 'mp3', 'm4a').
   /// Includes duration, sample rate, channel count, bit rate, and format.
-  /// Throws [AudioConversionException] if the data cannot be read.
+  /// Throws [AudioDecoderException] if the data cannot be read.
   static Future<AudioInfo> getAudioInfoBytes(Uint8List inputData, {required String formatHint}) {
     return AudioDecoderPlatform.instance.getAudioInfoBytes(inputData, formatHint);
   }
@@ -209,11 +354,44 @@ final class AudioDecoder {
   ///
   /// [inputData] is the raw bytes of the source audio file.
   /// [formatHint] indicates the input format (e.g., 'mp3', 'm4a').
-  /// [start] and [end] define the time range to extract.
-  /// [outputFormat] determines the output encoding ('wav' or 'm4a').
+  /// [start] and [end] define the time range to extract, with millisecond
+  /// precision.
+  /// [outputFormat] determines the output encoding. [AudioFormat.m4a] is not
+  /// available on web.
+  /// [onProgress] receives the progress from 0.0 to 1.0.
   ///
   /// Returns the trimmed audio bytes.
-  /// Throws [AudioConversionException] on failure.
+  /// Throws [ArgumentError] if [start] is negative or [end] is not after [start].
+  /// Throws [AudioDecoderException] on failure.
+  static Future<Uint8List> trimBytes(
+    Uint8List inputData, {
+    required String formatHint,
+    required Duration start,
+    required Duration end,
+    AudioFormat outputFormat = AudioFormat.wav,
+    ProgressCallback? onProgress,
+  }) async {
+    _validateTrimRange(start, end);
+    return AudioDecoderPlatform.instance.trimBytes(
+      inputData,
+      formatHint,
+      start,
+      end,
+      outputFormat: outputFormat,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Trims audio bytes to the specified time range.
+  ///
+  /// Unlike [trimBytes], it leaves checking the range to the platform.
+  ///
+  /// Use [trimBytes] instead, which takes an [AudioFormat] as `outputFormat`:
+  /// `outputFormat: 'm4a'` becomes `outputFormat: AudioFormat.m4a`.
+  @Deprecated(
+    'Use trimBytes(..., outputFormat: AudioFormat.wav) instead. '
+    'trimAudioBytes will be removed in 1.0.0.',
+  )
   static Future<Uint8List> trimAudioBytes(
     Uint8List inputData, {
     required String formatHint,
@@ -234,13 +412,13 @@ final class AudioDecoder {
   /// for details on the available modes. Defaults to
   /// [WaveformNormalization.perFile].
   ///
-  /// Throws [AudioConversionException] if the data cannot be decoded.
+  /// Throws [AudioDecoderException] if the data cannot be decoded.
   static Future<List<double>> getWaveformBytes(
     Uint8List inputData, {
     required String formatHint,
     int numberOfSamples = 100,
     WaveformNormalization normalization = WaveformNormalization.perFile,
-  }) {
+  }) async {
     _validateNumberOfSamples(numberOfSamples);
     return AudioDecoderPlatform.instance.getWaveformBytes(
       inputData,
@@ -248,6 +426,16 @@ final class AudioDecoder {
       numberOfSamples,
       normalization: normalization,
     );
+  }
+
+  /// Validates the time range of `trim` / `trimBytes`.
+  static void _validateTrimRange(Duration start, Duration end) {
+    if (start.isNegative) {
+      throw ArgumentError.value(start, 'start', 'Must not be negative');
+    }
+    if (end <= start) {
+      throw ArgumentError.value(end, 'end', 'Must be after start ($start)');
+    }
   }
 
   /// Validates [numberOfSamples] for `getWaveform` / `getWaveformBytes`.

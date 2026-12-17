@@ -29,6 +29,9 @@ static constexpr int64_t kMaxWavDataSize = 0xFFFFFFFFL - 36;
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Receives the progress of a decode, from 0.0 to 1.0.
+using ProgressFn = std::function<void(double)>;
+
 struct PcmInfo {
     uint32_t sampleRate;
     uint32_t channels;
@@ -40,7 +43,8 @@ static PcmInfo DecodeToPcmStream(
         const std::function<void(const uint8_t*, size_t)>& onChunk,
         int64_t startMs = -1, int64_t endMs = -1,
         int targetSampleRate = -1, int targetChannels = -1,
-        int targetBitDepth = -1) {
+        int targetBitDepth = -1,
+        const ProgressFn& onProgress = nullptr) {
     PcmInfo info{};
 
     std::string uri;
@@ -125,6 +129,10 @@ static PcmInfo DecodeToPcmStream(
         throw std::runtime_error("Decoding failed: " + message);
     };
 
+    // Duration of the whole input; queried once it is known, for progress.
+    gint64 durationNs = -1;
+    const gint64 rangeStartNs = startMs >= 0 ? startMs * GST_MSECOND : 0;
+
     bool gotCaps = false;
     try {
         while (true) {
@@ -171,6 +179,23 @@ static PcmInfo DecodeToPcmStream(
                         throw;
                     }
                     gst_buffer_unmap(buffer, &map);
+                }
+
+                if (onProgress) {
+                    if (durationNs <= 0) {
+                        gst_element_query_duration(pipeline, GST_FORMAT_TIME, &durationNs);
+                    }
+                    gint64 rangeEndNs = durationNs;
+                    if (endMs >= 0 && (rangeEndNs <= 0 || endMs * GST_MSECOND < rangeEndNs)) {
+                        rangeEndNs = endMs * GST_MSECOND;
+                    }
+                    GstClockTime pts = GST_BUFFER_PTS(buffer);
+                    GstClockTime dur = GST_BUFFER_DURATION(buffer);
+                    if (rangeEndNs > rangeStartNs && GST_CLOCK_TIME_IS_VALID(pts)) {
+                        gint64 doneNs = static_cast<gint64>(pts) - rangeStartNs;
+                        if (GST_CLOCK_TIME_IS_VALID(dur)) doneNs += static_cast<gint64>(dur);
+                        onProgress(static_cast<double>(doneNs) / (rangeEndNs - rangeStartNs));
+                    }
                 }
             }
             gst_sample_unref(sample);
@@ -408,7 +433,8 @@ static PcmInfo StreamPcmToWav(
         const std::string& outputPath,
         int64_t startMs = -1, int64_t endMs = -1,
         int targetSampleRate = -1, int targetChannels = -1,
-        int targetBitDepth = -1) {
+        int targetBitDepth = -1,
+        const ProgressFn& onProgress = nullptr) {
     std::fstream file(outputPath,
                       std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
     if (!file.is_open()) {
@@ -431,7 +457,8 @@ static PcmInfo StreamPcmToWav(
                     throw std::runtime_error("WAV output exceeds maximum size (~4 GB)");
                 }
             },
-            startMs, endMs, targetSampleRate, targetChannels, targetBitDepth);
+            startMs, endMs, targetSampleRate, targetChannels, targetBitDepth,
+            onProgress);
     } catch (...) {
         file.close();
         std::remove(outputPath.c_str());
@@ -461,22 +488,26 @@ static std::string ConvertToWav(const std::string& inputPath,
                                 const std::string& outputPath,
                                 int targetSampleRate = -1,
                                 int targetChannels = -1,
-                                int targetBitDepth = -1) {
+                                int targetBitDepth = -1,
+                                const ProgressFn& onProgress = nullptr) {
     StreamPcmToWav(inputPath, outputPath, -1, -1,
-                   targetSampleRate, targetChannels, targetBitDepth);
+                   targetSampleRate, targetChannels, targetBitDepth, onProgress);
     return outputPath;
 }
 
-static std::string ConvertToM4a(const std::string& inputPath,
-                                const std::string& outputPath) {
-    // Stream PCM to temp WAV, then encode to M4A via GStreamer pipeline
-    std::string tempWav = WriteTempFile({}, "wav");
-    StreamPcmToWav(inputPath, tempWav);
+/// Share of the progress of an M4A conversion that decoding takes; AAC
+/// encoding of the intermediate WAV file takes the rest.
+static constexpr double kM4aDecodeShare = 0.9;
 
-    gchar* srcUri = g_filename_to_uri(tempWav.c_str(), nullptr, nullptr);
+/// Encodes the WAV file at wavPath to AAC-LC in an M4A file at outputPath,
+/// and removes wavPath.
+static void EncodeWavToM4a(const std::string& wavPath,
+                           const std::string& outputPath, int bitRate) {
+    gchar* srcUri = g_filename_to_uri(wavPath.c_str(), nullptr, nullptr);
     std::string pipeDesc =
         std::string("uridecodebin uri=\"") + srcUri + "\" ! audioconvert ! "
-        "avenc_aac ! mp4mux ! filesink location=\"" + outputPath + "\"";
+        "avenc_aac bitrate=" + std::to_string(bitRate) +
+        " ! mp4mux ! filesink location=\"" + outputPath + "\"";
     g_free(srcUri);
 
     GError* error = nullptr;
@@ -485,7 +516,7 @@ static std::string ConvertToM4a(const std::string& inputPath,
         std::string msg = error ? error->message : "Unknown error";
         if (error) g_error_free(error);
         if (pipeline) gst_object_unref(pipeline);
-        std::remove(tempWav.c_str());
+        std::remove(wavPath.c_str());
         throw std::runtime_error("Failed to create M4A encoding pipeline: " + msg);
     }
 
@@ -511,12 +542,35 @@ static std::string ConvertToM4a(const std::string& inputPath,
     gst_object_unref(bus);
     gst_element_set_state(pipeline, GST_STATE_NULL);
     gst_object_unref(pipeline);
-    std::remove(tempWav.c_str());
+    std::remove(wavPath.c_str());
 
     if (!success) {
+        std::remove(outputPath.c_str());
         throw std::runtime_error("M4A encoding failed: " + errMsg);
     }
+}
 
+static ProgressFn ScaleProgress(const ProgressFn& onProgress, double share) {
+    if (!onProgress) return nullptr;
+    return [onProgress, share](double fraction) { onProgress(fraction * share); };
+}
+
+static std::string ConvertToM4a(const std::string& inputPath,
+                                const std::string& outputPath,
+                                int targetSampleRate = -1,
+                                int targetChannels = -1,
+                                int bitRate = 128000,
+                                const ProgressFn& onProgress = nullptr) {
+    // Stream PCM to temp WAV, then encode to M4A via GStreamer pipeline
+    std::string tempWav = WriteTempFile({}, "wav");
+    try {
+        StreamPcmToWav(inputPath, tempWav, -1, -1, targetSampleRate, targetChannels, 16,
+                       ScaleProgress(onProgress, kM4aDecodeShare));
+    } catch (...) {
+        std::remove(tempWav.c_str());
+        throw;
+    }
+    EncodeWavToM4a(tempWav, outputPath, bitRate);
     return outputPath;
 }
 
@@ -625,59 +679,24 @@ static FlValue* GetAudioInfo(const std::string& path) {
 
 static std::string TrimAudio(const std::string& inputPath,
                              const std::string& outputPath,
-                             int64_t startMs, int64_t endMs) {
+                             int64_t startMs, int64_t endMs,
+                             const ProgressFn& onProgress = nullptr) {
     std::string ext = outputPath.substr(outputPath.find_last_of('.') + 1);
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
     if (ext == "m4a") {
         // Stream trimmed PCM to temp WAV, then encode to M4A
         std::string tempWav = WriteTempFile({}, "wav");
-        StreamPcmToWav(inputPath, tempWav, startMs, endMs);
-
-        gchar* srcUri = g_filename_to_uri(tempWav.c_str(), nullptr, nullptr);
-        std::string pipeDesc =
-            std::string("uridecodebin uri=\"") + srcUri + "\" ! audioconvert ! "
-            "avenc_aac ! mp4mux ! filesink location=\"" + outputPath + "\"";
-        g_free(srcUri);
-
-        GError* error = nullptr;
-        GstElement* pipeline = gst_parse_launch(pipeDesc.c_str(), &error);
-        if (!pipeline || error) {
-            std::string msg = error ? error->message : "Unknown error";
-            if (error) g_error_free(error);
-            if (pipeline) gst_object_unref(pipeline);
+        try {
+            StreamPcmToWav(inputPath, tempWav, startMs, endMs, -1, -1, -1,
+                           ScaleProgress(onProgress, kM4aDecodeShare));
+        } catch (...) {
             std::remove(tempWav.c_str());
-            throw std::runtime_error("Failed to create M4A pipeline: " + msg);
+            throw;
         }
-
-        gst_element_set_state(pipeline, GST_STATE_PLAYING);
-        GstBus* bus = gst_element_get_bus(pipeline);
-        GstMessage* msg = gst_bus_timed_pop_filtered(bus, GST_CLOCK_TIME_NONE,
-            static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
-
-        bool success = true;
-        std::string errMsg;
-        if (msg) {
-            if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
-                GError* err = nullptr;
-                gst_message_parse_error(msg, &err, nullptr);
-                errMsg = err ? err->message : "Unknown error";
-                if (err) g_error_free(err);
-                success = false;
-            }
-            gst_message_unref(msg);
-        }
-
-        gst_object_unref(bus);
-        gst_element_set_state(pipeline, GST_STATE_NULL);
-        gst_object_unref(pipeline);
-        std::remove(tempWav.c_str());
-
-        if (!success) {
-            throw std::runtime_error("M4A encoding failed: " + errMsg);
-        }
+        EncodeWavToM4a(tempWav, outputPath, 128000);
     } else {
-        StreamPcmToWav(inputPath, outputPath, startMs, endMs);
+        StreamPcmToWav(inputPath, outputPath, startMs, endMs, -1, -1, -1, onProgress);
     }
 
     return outputPath;
@@ -728,6 +747,62 @@ struct _AudioDecoderPluginClass {
 
 G_DEFINE_TYPE(AudioDecoderPlugin, audio_decoder_plugin, g_object_get_type())
 
+// ---------------------------------------------------------------------------
+// Progress
+// ---------------------------------------------------------------------------
+
+/// The "audio_decoder/progress" event channel, and whether Dart listens to
+/// it. Both are only touched on the main thread.
+static FlEventChannel* gProgressChannel = nullptr;
+static bool gProgressListening = false;
+
+struct ProgressEvent {
+    int64_t id;
+    double progress;
+};
+
+static gboolean send_progress_on_main_thread(gpointer data) {
+    auto* event = static_cast<ProgressEvent*>(data);
+    if (gProgressChannel && gProgressListening) {
+        g_autoptr(FlValue) map = fl_value_new_map();
+        fl_value_set_string_take(map, "id", fl_value_new_int(event->id));
+        fl_value_set_string_take(map, "progress", fl_value_new_float(event->progress));
+        fl_event_channel_send(gProgressChannel, map, nullptr, nullptr);
+    }
+    delete event;
+    return G_SOURCE_REMOVE;
+}
+
+/// Progress callback for the call with the "progressId" argument in args,
+/// reporting at most once per percent; nullptr without an id.
+static ProgressFn ProgressOf(FlValue* args) {
+    FlValue* idVal = fl_value_lookup_string(args, "progressId");
+    if (!idVal || fl_value_get_type(idVal) != FL_VALUE_TYPE_INT) return nullptr;
+    int64_t id = fl_value_get_int(idVal);
+    auto lastPercent = std::make_shared<int>(-1);
+    return [id, lastPercent](double fraction) {
+        int percent = static_cast<int>(std::clamp(fraction, 0.0, 1.0) * 100);
+        if (percent <= *lastPercent) return;
+        *lastPercent = percent;
+        g_main_context_invoke(nullptr, send_progress_on_main_thread,
+                              new ProgressEvent{id, percent / 100.0});
+    };
+}
+
+static FlMethodErrorResponse* progress_listen_cb(FlEventChannel* channel,
+                                                 FlValue* args,
+                                                 gpointer user_data) {
+    gProgressListening = true;
+    return nullptr;
+}
+
+static FlMethodErrorResponse* progress_cancel_cb(FlEventChannel* channel,
+                                                 FlValue* args,
+                                                 gpointer user_data) {
+    gProgressListening = false;
+    return nullptr;
+}
+
 struct PendingResponse {
     FlMethodCall* method_call;
     FlMethodResponse* response;
@@ -763,6 +838,27 @@ static void send_error(FlMethodCall* method_call, const char* code,
                   FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr)));
 }
 
+/// Output settings of convertToM4a; -1 keeps the source's value.
+struct M4aSettings {
+    int sampleRate = -1;
+    int channels = -1;
+    int bitRate = 128000;
+};
+
+static M4aSettings M4aSettingsOf(FlValue* args) {
+    M4aSettings settings;
+    FlValue* srVal = fl_value_lookup_string(args, "sampleRate");
+    if (srVal && fl_value_get_type(srVal) == FL_VALUE_TYPE_INT)
+        settings.sampleRate = static_cast<int>(fl_value_get_int(srVal));
+    FlValue* chVal = fl_value_lookup_string(args, "channels");
+    if (chVal && fl_value_get_type(chVal) == FL_VALUE_TYPE_INT)
+        settings.channels = static_cast<int>(fl_value_get_int(chVal));
+    FlValue* brVal = fl_value_lookup_string(args, "bitRate");
+    if (brVal && fl_value_get_type(brVal) == FL_VALUE_TYPE_INT)
+        settings.bitRate = static_cast<int>(fl_value_get_int(brVal));
+    return settings;
+}
+
 static void handle_method_call(AudioDecoderPlugin* self,
                                FlMethodCall* method_call) {
     const gchar* method = fl_method_call_get_name(method_call);
@@ -795,10 +891,11 @@ static void handle_method_call(AudioDecoderPlugin* self,
         if (bdVal && fl_value_get_type(bdVal) == FL_VALUE_TYPE_INT)
             targetBitDepth = static_cast<int>(fl_value_get_int(bdVal));
 
+        ProgressFn onProgress = ProgressOf(args);
         g_object_ref(method_call);
-        std::thread([method_call, inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth]() {
+        std::thread([method_call, inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth, onProgress]() {
             try {
-                std::string result = ConvertToWav(inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth);
+                std::string result = ConvertToWav(inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth, onProgress);
                 g_autoptr(FlValue) val = fl_value_new_string(result.c_str());
                 send_success(method_call, val);
             } catch (const std::exception& e) {
@@ -823,10 +920,12 @@ static void handle_method_call(AudioDecoderPlugin* self,
         std::string inputPath = fl_value_get_string(inputVal);
         std::string outputPath = fl_value_get_string(outputVal);
 
+        M4aSettings m4a = M4aSettingsOf(args);
+        ProgressFn onProgress = ProgressOf(args);
         g_object_ref(method_call);
-        std::thread([method_call, inputPath, outputPath]() {
+        std::thread([method_call, inputPath, outputPath, m4a, onProgress]() {
             try {
-                std::string result = ConvertToM4a(inputPath, outputPath);
+                std::string result = ConvertToM4a(inputPath, outputPath, m4a.sampleRate, m4a.channels, m4a.bitRate, onProgress);
                 g_autoptr(FlValue) val = fl_value_new_string(result.c_str());
                 send_success(method_call, val);
             } catch (const std::exception& e) {
@@ -879,11 +978,12 @@ static void handle_method_call(AudioDecoderPlugin* self,
         int64_t startMs = fl_value_get_int(startVal);
         int64_t endMs = fl_value_get_int(endVal);
 
+        ProgressFn onProgress = ProgressOf(args);
         g_object_ref(method_call);
-        std::thread([method_call, inputPath, outputPath, startMs, endMs]() {
+        std::thread([method_call, inputPath, outputPath, startMs, endMs, onProgress]() {
             try {
                 std::string result =
-                    TrimAudio(inputPath, outputPath, startMs, endMs);
+                    TrimAudio(inputPath, outputPath, startMs, endMs, onProgress);
                 g_autoptr(FlValue) val = fl_value_new_string(result.c_str());
                 send_success(method_call, val);
             } catch (const std::exception& e) {
@@ -958,13 +1058,14 @@ static void handle_method_call(AudioDecoderPlugin* self,
         if (headerVal && fl_value_get_type(headerVal) == FL_VALUE_TYPE_BOOL)
             includeHeader = fl_value_get_bool(headerVal);
 
+        ProgressFn onProgress = ProgressOf(args);
         g_object_ref(method_call);
-        std::thread([method_call, inputData = std::move(inputData), formatHint, targetSampleRate, targetChannels, targetBitDepth, includeHeader]() {
+        std::thread([method_call, inputData = std::move(inputData), formatHint, targetSampleRate, targetChannels, targetBitDepth, includeHeader, onProgress]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 std::string tempOutput = WriteTempFile({}, "wav");
                 try {
-                    ConvertToWav(tempInput, tempOutput, targetSampleRate, targetChannels, targetBitDepth);
+                    ConvertToWav(tempInput, tempOutput, targetSampleRate, targetChannels, targetBitDepth, onProgress);
                     auto outputBytes = ReadAndDeleteFile(tempOutput);
                     std::remove(tempInput.c_str());
                     // Strip the WAV header to return raw PCM.
@@ -1003,13 +1104,15 @@ static void handle_method_call(AudioDecoderPlugin* self,
         std::vector<uint8_t> inputData(rawData, rawData + dataLen);
         std::string formatHint = fl_value_get_string(hintVal);
 
+        M4aSettings m4a = M4aSettingsOf(args);
+        ProgressFn onProgress = ProgressOf(args);
         g_object_ref(method_call);
-        std::thread([method_call, inputData = std::move(inputData), formatHint]() {
+        std::thread([method_call, inputData = std::move(inputData), formatHint, m4a, onProgress]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 std::string tempOutput = WriteTempFile({}, "m4a");
                 try {
-                    ConvertToM4a(tempInput, tempOutput);
+                    ConvertToM4a(tempInput, tempOutput, m4a.sampleRate, m4a.channels, m4a.bitRate, onProgress);
                     auto outputBytes = ReadAndDeleteFile(tempOutput);
                     std::remove(tempInput.c_str());
                     g_autoptr(FlValue) val = fl_value_new_uint8_list(
@@ -1089,14 +1192,15 @@ static void handle_method_call(AudioDecoderPlugin* self,
             (fmtVal && fl_value_get_type(fmtVal) == FL_VALUE_TYPE_STRING)
                 ? fl_value_get_string(fmtVal) : "wav";
 
+        ProgressFn onProgress = ProgressOf(args);
         g_object_ref(method_call);
         std::thread([method_call, inputData = std::move(inputData), formatHint,
-                     startMs, endMs, outputFormat]() {
+                     startMs, endMs, outputFormat, onProgress]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 std::string tempOutput = WriteTempFile({}, outputFormat);
                 try {
-                    TrimAudio(tempInput, tempOutput, startMs, endMs);
+                    TrimAudio(tempInput, tempOutput, startMs, endMs, onProgress);
                     auto outputBytes = ReadAndDeleteFile(tempOutput);
                     std::remove(tempInput.c_str());
                     g_autoptr(FlValue) val = fl_value_new_uint8_list(
@@ -1201,6 +1305,12 @@ void audio_decoder_plugin_register_with_registrar(
         FL_METHOD_CODEC(codec));
     fl_method_channel_set_method_call_handler(
         plugin->channel, method_call_cb, g_object_ref(plugin), g_object_unref);
+
+    gProgressChannel = fl_event_channel_new(
+        fl_plugin_registrar_get_messenger(registrar), "audio_decoder/progress",
+        FL_METHOD_CODEC(codec));
+    fl_event_channel_set_stream_handlers(gProgressChannel, progress_listen_cb,
+                                         progress_cancel_cb, nullptr, nullptr);
 
     g_object_unref(plugin);
 }

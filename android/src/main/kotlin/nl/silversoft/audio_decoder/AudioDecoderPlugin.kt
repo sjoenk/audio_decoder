@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
@@ -47,6 +48,9 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
         /// Buffer for WAV output writes (decoders deliver chunks of a few KB).
         private const val WAV_WRITE_BUFFER_SIZE = 256 * 1024
+
+        /// AAC bit rate of M4A output when the caller sets none.
+        private const val DEFAULT_AAC_BIT_RATE = 128_000
 
         /// Frames per chunk from the native MP3 decoder (~186 ms at 44.1 kHz).
         private const val NATIVE_CHUNK_FRAMES = 8192
@@ -91,13 +95,47 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     }
 
     private lateinit var channel: MethodChannel
+    private lateinit var progressChannel: EventChannel
     private lateinit var context: Context
+
+    /** Sink of the "audio_decoder/progress" event channel; only touched on the main thread. */
+    private var progressSink: EventChannel.EventSink? = null
 
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         channel = MethodChannel(flutterPluginBinding.binaryMessenger, "audio_decoder")
         channel.setMethodCallHandler(this)
+        progressChannel = EventChannel(flutterPluginBinding.binaryMessenger, "audio_decoder/progress")
+        progressChannel.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                progressSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                progressSink = null
+            }
+        })
         context = flutterPluginBinding.applicationContext
     }
+
+    /**
+     * Reports the progress of the call with [id] ("progressId" argument) on
+     * the progress event channel, at most once per percent.
+     * Without an id it does nothing.
+     */
+    private inner class Progress(private val id: Int?) {
+        private var lastPercent = -1
+
+        fun report(fraction: Double) {
+            if (id == null) return
+            val percent = (fraction.coerceIn(0.0, 1.0) * 100).toInt()
+            if (percent <= lastPercent) return
+            lastPercent = percent
+            val event = mapOf("id" to id, "progress" to percent / 100.0)
+            mainHandler.post { progressSink?.success(event) }
+        }
+    }
+
+    private fun progressOf(call: MethodCall) = Progress(call.argument<Int>("progressId"))
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
@@ -121,9 +159,10 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                 val targetSampleRate = call.argument<Int>("sampleRate")
                 val targetChannels = call.argument<Int>("channels")
                 val targetBitDepth = call.argument<Int>("bitDepth")
+                val progress = progressOf(call)
                 runInBackground {
                     try {
-                        performConversion(inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth)
+                        performConversion(inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth, progress)
                         mainHandler.post {
                             result.success(outputPath)
                         }
@@ -141,9 +180,11 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputPath and outputPath are required", null)
                     return
                 }
+                val options = m4aOptionsOf(call)
+                val progress = progressOf(call)
                 runInBackground {
                     try {
-                        performM4aConversion(inputPath, outputPath)
+                        performM4aConversion(inputPath, outputPath, options, progress)
                         mainHandler.post {
                             result.success(outputPath)
                         }
@@ -182,9 +223,10 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputPath, outputPath, startMs and endMs are required", null)
                     return
                 }
+                val progress = progressOf(call)
                 runInBackground {
                     try {
-                        performTrimAudio(inputPath, outputPath, startMs.toLong(), endMs.toLong())
+                        performTrimAudio(inputPath, outputPath, startMs.toLong(), endMs.toLong(), progress)
                         mainHandler.post {
                             result.success(outputPath)
                         }
@@ -227,12 +269,13 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                 val targetChannels = call.argument<Int>("channels")
                 val targetBitDepth = call.argument<Int>("bitDepth")
                 val includeHeader = call.argument<Boolean>("includeHeader") ?: true
+                val progress = progressOf(call)
                 runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         val tempOutput = File(context.cacheDir, "audio_decoder_out_${System.nanoTime()}.wav")
                         try {
-                            performConversion(tempInput.absolutePath, tempOutput.absolutePath, targetSampleRate, targetChannels, targetBitDepth)
+                            performConversion(tempInput.absolutePath, tempOutput.absolutePath, targetSampleRate, targetChannels, targetBitDepth, progress)
                             var outputBytes = tempOutput.readBytes()
                             // Strip the WAV header to return raw PCM.
                             if (!includeHeader && outputBytes.size >= WAV_HEADER_SIZE) {
@@ -257,12 +300,14 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputData and formatHint are required", null)
                     return
                 }
+                val options = m4aOptionsOf(call)
+                val progress = progressOf(call)
                 runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         val tempOutput = File(context.cacheDir, "audio_decoder_out_${System.nanoTime()}.m4a")
                         try {
-                            performM4aConversion(tempInput.absolutePath, tempOutput.absolutePath)
+                            performM4aConversion(tempInput.absolutePath, tempOutput.absolutePath, options, progress)
                             val outputBytes = tempOutput.readBytes()
                             mainHandler.post { result.success(outputBytes) }
                         } finally {
@@ -309,12 +354,13 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("INVALID_ARGUMENTS", "inputData, formatHint, startMs and endMs are required", null)
                     return
                 }
+                val progress = progressOf(call)
                 runInBackground {
                     try {
                         val tempInput = writeTempInput(inputData, formatHint)
                         val tempOutput = File(context.cacheDir, "audio_decoder_out_${System.nanoTime()}.$outputFormat")
                         try {
-                            performTrimAudio(tempInput.absolutePath, tempOutput.absolutePath, startMs.toLong(), endMs.toLong())
+                            performTrimAudio(tempInput.absolutePath, tempOutput.absolutePath, startMs.toLong(), endMs.toLong(), progress)
                             val outputBytes = tempOutput.readBytes()
                             mainHandler.post { result.success(outputBytes) }
                         } finally {
@@ -357,6 +403,19 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         }
     }
 
+    // region Arguments
+
+    /** Output settings of convertToM4a; `null` keeps the source's value. */
+    private data class M4aOptions(val sampleRate: Int?, val channels: Int?, val bitRate: Int)
+
+    private fun m4aOptionsOf(call: MethodCall) = M4aOptions(
+        sampleRate = call.argument<Int>("sampleRate"),
+        channels = call.argument<Int>("channels"),
+        bitRate = call.argument<Int>("bitRate") ?: DEFAULT_AAC_BIT_RATE,
+    )
+
+    // endregion
+
     // region Temp file helpers
 
     private fun writeTempInput(data: ByteArray, formatHint: String): File {
@@ -374,7 +433,9 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         val format: MediaFormat,
         val mime: String,
         val sampleRate: Int,
-        val channelCount: Int
+        val channelCount: Int,
+        /** Duration of the track in µs, or 0 when the container does not say. */
+        val durationUs: Long,
     )
 
     private fun extractAudioTrack(inputPath: String): AudioTrackInfo {
@@ -391,7 +452,12 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     format = trackFormat,
                     mime = mime,
                     sampleRate = trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE),
-                    channelCount = trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    channelCount = trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT),
+                    durationUs = if (trackFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                        trackFormat.getLong(MediaFormat.KEY_DURATION)
+                    } else {
+                        0L
+                    },
                 )
             }
         }
@@ -400,13 +466,20 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         throw Exception("No audio track found in $inputPath")
     }
 
-    private fun performConversion(inputPath: String, outputPath: String, targetSampleRate: Int? = null, targetChannels: Int? = null, targetBitDepth: Int? = null) {
+    private fun performConversion(
+        inputPath: String,
+        outputPath: String,
+        targetSampleRate: Int? = null,
+        targetChannels: Int? = null,
+        targetBitDepth: Int? = null,
+        progress: Progress? = null,
+    ) {
         if (targetSampleRate != null && targetSampleRate > MAX_SAMPLE_RATE) {
             throw IllegalArgumentException("targetSampleRate $targetSampleRate exceeds maximum ($MAX_SAMPLE_RATE)")
         }
         val bitsPerSample = targetBitDepth ?: 16
 
-        withPcmSource(inputPath) { source ->
+        withPcmSource(inputPath, progress = progress) { source ->
             // The decoder's real output format can differ from the
             // container's (e.g. HE-AAC doubles the rate).
             source.prime()
@@ -699,9 +772,20 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
     private inline fun <T> withPcmSource(
         inputPath: String,
         timeRangeUs: LongRange? = null,
+        progress: Progress? = null,
         block: (DecodedPcm) -> T,
     ): T {
         val track = extractAudioTrack(inputPath)
+        // How much audio the source will deliver, for progress reports.
+        val expectedUs = if (timeRangeUs == null) {
+            track.durationUs
+        } else {
+            val end = if (track.durationUs > 0) minOf(timeRangeUs.last + 1, track.durationUs) else timeRangeUs.last + 1
+            end - timeRangeUs.first
+        }
+        val wrap: (DecodedPcm) -> DecodedPcm = { source ->
+            if (progress == null || expectedUs <= 0) source else ProgressPcm(source, expectedUs, progress)
+        }
         if (track.mime == MediaFormat.MIMETYPE_AUDIO_MPEG && nativeMp3Enabled) {
             val native = try {
                 NativeMp3Decoder.open(inputPath)
@@ -717,7 +801,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
                     native.close()
                     throw e
                 }
-                return source.use(block)
+                return source.use { block(wrap(it)) }
             }
             // Not a stream dr_mp3 can read: let MediaCodec try.
         }
@@ -727,7 +811,64 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
             track.extractor.release()
             throw e
         }
-        return decoder.use(block)
+        return decoder.use { block(wrap(it)) }
+    }
+
+    /**
+     * Passes [source] through and reports how much of [expectedUs] of audio
+     * it has delivered so far.
+     */
+    private class ProgressPcm(
+        private val source: DecodedPcm,
+        private val expectedUs: Long,
+        private val progress: Progress,
+    ) : DecodedPcm by source {
+        private var frames = 0L
+
+        override fun next(): ByteArray? {
+            val chunk = source.next() ?: return null
+            frames += chunk.size / (2 * source.channelCount)
+            progress.report(frames * 1_000_000.0 / source.sampleRate / expectedUs)
+            return chunk
+        }
+    }
+
+    /**
+     * Converts the 16-bit PCM of [source] to [outputSampleRate] Hz and
+     * [outputChannels] channels, still 16-bit.
+     */
+    private class ConvertedPcm(
+        private val source: PcmSource,
+        sourceSampleRate: Int,
+        sourceChannels: Int,
+        val outputSampleRate: Int,
+        val outputChannels: Int,
+    ) : PcmSource, Closeable {
+        private val converter = PcmConverter(sourceSampleRate, sourceChannels, outputSampleRate, outputChannels, 16)
+        private val native = if (nativeConverterEnabled) {
+            NativePcmConverter.create(sourceSampleRate, sourceChannels, outputSampleRate, outputChannels, 16)
+        } else {
+            null
+        }
+        private var finished = false
+
+        override fun next(): ByteArray? {
+            while (!finished) {
+                val chunk = source.next()
+                val output = if (chunk == null) {
+                    finished = true
+                    native?.finish() ?: converter.finish()
+                } else {
+                    native?.process(chunk, chunk.size) ?: converter.process(chunk)
+                }
+                if (output.size > 0) return output.bytes.copyOf(output.size)
+            }
+            return null
+        }
+
+        override fun close() {
+            native?.close()
+        }
     }
 
     /**
@@ -796,13 +937,29 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
     // region Convert to M4A
 
-    private fun performM4aConversion(inputPath: String, outputPath: String) {
+    private fun performM4aConversion(
+        inputPath: String,
+        outputPath: String,
+        options: M4aOptions = M4aOptions(null, null, DEFAULT_AAC_BIT_RATE),
+        progress: Progress? = null,
+    ) {
+        if (options.sampleRate != null && options.sampleRate > MAX_SAMPLE_RATE) {
+            throw IllegalArgumentException("sampleRate ${options.sampleRate} exceeds maximum ($MAX_SAMPLE_RATE)")
+        }
         // Decoding and encoding are interleaved: each PCM chunk is handed to the
         // AAC encoder as soon as it comes out of the decoder, so peak memory
         // stays independent of the audio duration.
-        withPcmSource(inputPath) { source ->
+        withPcmSource(inputPath, progress = progress) { source ->
             source.prime()
-            encodePcmToM4a(source, outputPath, source.sampleRate, source.channelCount)
+            val sampleRate = options.sampleRate ?: source.sampleRate
+            val channels = options.channels ?: source.channelCount
+            if (sampleRate == source.sampleRate && channels == source.channelCount) {
+                encodePcmToM4a(source, outputPath, sampleRate, channels, options.bitRate)
+            } else {
+                ConvertedPcm(source, source.sampleRate, source.channelCount, sampleRate, channels).use { converted ->
+                    encodePcmToM4a(converted, outputPath, sampleRate, channels, options.bitRate)
+                }
+            }
         }
     }
 
@@ -875,7 +1032,7 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
     // region Trim Audio
 
-    private fun performTrimAudio(inputPath: String, outputPath: String, startMs: Long, endMs: Long) {
+    private fun performTrimAudio(inputPath: String, outputPath: String, startMs: Long, endMs: Long, progress: Progress? = null) {
         val bitsPerSample = 16
         val timeRangeUs = (startMs * 1000) until (endMs * 1000)
         val outputExt = outputPath.substringAfterLast('.').lowercase()
@@ -883,10 +1040,10 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
         // The trimmed range is streamed straight to the encoder or to disk; a
         // trim that spans hours of audio therefore costs no more memory than a
         // trim of a few seconds.
-        withPcmSource(inputPath, timeRangeUs) { source ->
+        withPcmSource(inputPath, timeRangeUs, progress) { source ->
             source.prime()
             if (outputExt == "m4a") {
-                encodePcmToM4a(source, outputPath, source.sampleRate, source.channelCount)
+                encodePcmToM4a(source, outputPath, source.sampleRate, source.channelCount, DEFAULT_AAC_BIT_RATE)
             } else {
                 streamPcmToWav(source, outputPath, source.sampleRate, source.channelCount, bitsPerSample)
             }
@@ -1119,13 +1276,13 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
      * only the chunk currently being copied into an input buffer is held in
      * memory (#49).
      */
-    private fun encodePcmToM4a(source: PcmSource, outputPath: String, sampleRate: Int, channelCount: Int) {
+    private fun encodePcmToM4a(source: PcmSource, outputPath: String, sampleRate: Int, channelCount: Int, bitRate: Int) {
         val outputFile = File(outputPath)
         if (outputFile.exists()) outputFile.delete()
 
         val encoderFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channelCount)
         encoderFormat.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-        encoderFormat.setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+        encoderFormat.setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
         encoderFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
 
         val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
@@ -1273,5 +1430,6 @@ class AudioDecoderPlugin : FlutterPlugin, MethodCallHandler {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        progressChannel.setStreamHandler(null)
     }
 }

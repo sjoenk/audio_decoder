@@ -116,7 +116,7 @@ void main() {
         mp3Bytes,
         formatHint: 'mp3',
       );
-      final trimmed = await AudioDecoder.trimAudioBytes(
+      final trimmed = await AudioDecoder.trimBytes(
         mp3Bytes,
         formatHint: 'mp3',
         start: const Duration(milliseconds: 200),
@@ -184,14 +184,14 @@ void main() {
   // ── Error handling ──────────────────────────────────────────────────
 
   group('Error handling', () {
-    testWidgets('corrupt bytes throw AudioConversionException', (
+    testWidgets('corrupt bytes throw AudioDecoderException', (
       WidgetTester tester,
     ) async {
       final garbage = Uint8List.fromList(List.filled(256, 0xFF));
 
       await expectLater(
         AudioDecoder.convertToWavBytes(garbage, formatHint: 'mp3'),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 
@@ -200,7 +200,7 @@ void main() {
 
       await expectLater(
         AudioDecoder.convertToM4aBytes(mp3Bytes, formatHint: 'mp3'),
-        throwsA(isA<AudioConversionException>()),
+        throwsA(isA<AudioDecoderException>()),
       );
     });
 

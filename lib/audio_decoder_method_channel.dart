@@ -1,16 +1,105 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import 'audio_conversion_exception.dart';
+import 'audio_decoder_exception.dart';
 import 'audio_decoder_platform_interface.dart';
+import 'audio_format.dart';
 import 'audio_info.dart';
+import 'format_options.dart';
 import 'waveform_normalization.dart';
 
 /// Platform implementation of audio_decoder that uses a method channel to
 /// communicate with native platform code.
 final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
+  /// The method channel used to talk to the native platform code.
   @visibleForTesting
   final methodChannel = const MethodChannel('audio_decoder');
+
+  /// The event channel on which native code reports progress, as maps with
+  /// the `id` of the call (its `progressId` argument) and the `progress`.
+  @visibleForTesting
+  final progressChannel = const EventChannel('audio_decoder/progress');
+
+  StreamSubscription<Object?>? _progressSubscription;
+  final _progressListeners = <int, _ProgressListener>{};
+  int _nextProgressId = 0;
+
+  /// Runs [call] with a progress id when [onProgress] is set, and passes the
+  /// progress events for that id to [onProgress], ending with 1.0.
+  Future<T> _withProgress<T>(ProgressCallback? onProgress, Future<T> Function(int? progressId) call) async {
+    if (onProgress == null) return call(null);
+    final id = _nextProgressId++;
+    final listener = _ProgressListener(onProgress);
+    _progressListeners[id] = listener;
+    // Listening is a message on the same channel as the call below, so the
+    // native side has its event sink before the call starts.
+    _progressSubscription ??= progressChannel.receiveBroadcastStream().listen(
+      _onProgressEvent,
+      // Progress is a courtesy: a broken event channel must not fail calls.
+      onError: (Object _) {},
+    );
+    try {
+      final result = await call(id);
+      listener.report(1.0);
+      return result;
+    } finally {
+      _progressListeners.remove(id);
+      if (_progressListeners.isEmpty) {
+        unawaited(_progressSubscription?.cancel());
+        _progressSubscription = null;
+      }
+    }
+  }
+
+  void _onProgressEvent(Object? event) {
+    if (event is! Map) return;
+    final id = event['id'];
+    final progress = event['progress'];
+    if (id is! int || progress is! num) return;
+    _progressListeners[id]?.report(progress.toDouble());
+  }
+
+  /// Invokes [method] and turns the reply into a [T] with [parse].
+  ///
+  /// Every failure reaches the caller as an [AudioDecoderException]: a
+  /// [PlatformException] from native code, a `null` reply, and a reply that
+  /// [parse] cannot read.
+  Future<T> _invoke<T>(String method, Map<String, Object?> arguments, T Function(Object reply) parse) async {
+    final Object? reply;
+    try {
+      reply = await methodChannel.invokeMethod<Object>(method, arguments);
+    } on PlatformException catch (e) {
+      throw AudioDecoderException(
+        e.message ?? 'Unknown error in $method',
+        code: e.code,
+        details: e.details?.toString(),
+      );
+    }
+    if (reply == null) {
+      throw AudioDecoderException('Native $method returned null');
+    }
+    try {
+      return parse(reply);
+    } on TypeError catch (e) {
+      throw AudioDecoderException('Native $method returned an unexpected reply', details: e.toString());
+    }
+  }
+
+  static AudioInfo _parseAudioInfo(Object reply) {
+    final map = reply as Map;
+    return AudioInfo(
+      duration: Duration(milliseconds: (map['durationMs'] as num).toInt()),
+      sampleRate: (map['sampleRate'] as num).toInt(),
+      channels: (map['channels'] as num).toInt(),
+      bitRate: (map['bitRate'] as num).toInt(),
+      format: map['format'] as String,
+    );
+  }
+
+  static List<double> _parseWaveform(Object reply) =>
+      (reply as List).map((value) => (value as num).toDouble()).toList(growable: false);
 
   @override
   Future<String> convertToWav(
@@ -19,97 +108,37 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     int? sampleRate,
     int? channels,
     int? bitDepth,
-  }) async {
-    try {
-      final args = <String, dynamic>{
-        'inputPath': inputPath,
-        'outputPath': outputPath,
-      };
-      if (sampleRate != null) args['sampleRate'] = sampleRate;
-      if (channels != null) args['channels'] = channels;
-      if (bitDepth != null) args['bitDepth'] = bitDepth;
-      final result = await methodChannel.invokeMethod<String>(
-        'convertToWav',
-        args,
-      );
-      if (result == null) {
-        throw AudioConversionException('Native conversion returned null');
-      }
-      return result;
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown conversion error',
-        details: e.details?.toString(),
-      );
-    }
+  }) {
+    return _invoke('convertToWav', {
+      'inputPath': inputPath,
+      'outputPath': outputPath,
+      'sampleRate': ?sampleRate,
+      'channels': ?channels,
+      'bitDepth': ?bitDepth,
+    }, (reply) => reply as String);
   }
 
   @override
-  Future<String> convertToM4a(String inputPath, String outputPath) async {
-    try {
-      final result = await methodChannel.invokeMethod<String>(
-        'convertToM4a',
-        {'inputPath': inputPath, 'outputPath': outputPath},
-      );
-      if (result == null) {
-        throw AudioConversionException('Native conversion returned null');
-      }
-      return result;
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown conversion error',
-        details: e.details?.toString(),
-      );
-    }
+  Future<String> convertToM4a(String inputPath, String outputPath) {
+    return _invoke('convertToM4a', {
+      'inputPath': inputPath,
+      'outputPath': outputPath,
+    }, (reply) => reply as String);
   }
 
   @override
-  Future<AudioInfo> getAudioInfo(String path) async {
-    try {
-      final result = await methodChannel.invokeMapMethod<String, dynamic>(
-        'getAudioInfo',
-        {'path': path},
-      );
-      if (result == null) {
-        throw AudioConversionException('Native getAudioInfo returned null');
-      }
-      return AudioInfo(
-        duration: Duration(milliseconds: result['durationMs'] as int),
-        sampleRate: result['sampleRate'] as int,
-        channels: result['channels'] as int,
-        bitRate: result['bitRate'] as int,
-        format: result['format'] as String,
-      );
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown error',
-        details: e.details?.toString(),
-      );
-    }
+  Future<AudioInfo> getAudioInfo(String path) {
+    return _invoke('getAudioInfo', {'path': path}, _parseAudioInfo);
   }
 
   @override
-  Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) async {
-    try {
-      final result = await methodChannel.invokeMethod<String>(
-        'trimAudio',
-        {
-          'inputPath': inputPath,
-          'outputPath': outputPath,
-          'startMs': start.inMilliseconds,
-          'endMs': end.inMilliseconds,
-        },
-      );
-      if (result == null) {
-        throw AudioConversionException('Native trimAudio returned null');
-      }
-      return result;
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown error',
-        details: e.details?.toString(),
-      );
-    }
+  Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) {
+    return _invoke('trimAudio', {
+      'inputPath': inputPath,
+      'outputPath': outputPath,
+      'startMs': start.inMilliseconds,
+      'endMs': end.inMilliseconds,
+    }, (reply) => reply as String);
   }
 
   @override
@@ -117,26 +146,12 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     String path,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
-  }) async {
-    try {
-      final result = await methodChannel.invokeListMethod<double>(
-        'getWaveform',
-        {
-          'path': path,
-          'numberOfSamples': numberOfSamples,
-          'normalization': normalization.wireValue,
-        },
-      );
-      if (result == null) {
-        throw AudioConversionException('Native getWaveform returned null');
-      }
-      return result;
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown error',
-        details: e.details?.toString(),
-      );
-    }
+  }) {
+    return _invoke('getWaveform', {
+      'path': path,
+      'numberOfSamples': numberOfSamples,
+      'normalization': normalization.wireValue,
+    }, _parseWaveform);
   }
 
   @override
@@ -147,74 +162,31 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     int? channels,
     int? bitDepth,
     bool? includeHeader,
-  }) async {
-    try {
-      final args = <String, dynamic>{
-        'inputData': inputData,
-        'formatHint': formatHint,
-      };
-      if (sampleRate != null) args['sampleRate'] = sampleRate;
-      if (channels != null) args['channels'] = channels;
-      if (bitDepth != null) args['bitDepth'] = bitDepth;
-      if (includeHeader != null && includeHeader == false) args['includeHeader'] = false;
-      final result = await methodChannel.invokeMethod<Uint8List>(
-        'convertToWavBytes',
-        args,
-      );
-      if (result == null) {
-        throw AudioConversionException('Native conversion returned null');
-      }
-      return result;
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown conversion error',
-        details: e.details?.toString(),
-      );
-    }
+  }) {
+    return _invoke('convertToWavBytes', {
+      'inputData': inputData,
+      'formatHint': formatHint,
+      'sampleRate': ?sampleRate,
+      'channels': ?channels,
+      'bitDepth': ?bitDepth,
+      if (includeHeader == false) 'includeHeader': false,
+    }, (reply) => reply as Uint8List);
   }
 
   @override
-  Future<Uint8List> convertToM4aBytes(Uint8List inputData, String formatHint) async {
-    try {
-      final result = await methodChannel.invokeMethod<Uint8List>(
-        'convertToM4aBytes',
-        {'inputData': inputData, 'formatHint': formatHint},
-      );
-      if (result == null) {
-        throw AudioConversionException('Native conversion returned null');
-      }
-      return result;
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown conversion error',
-        details: e.details?.toString(),
-      );
-    }
+  Future<Uint8List> convertToM4aBytes(Uint8List inputData, String formatHint) {
+    return _invoke('convertToM4aBytes', {
+      'inputData': inputData,
+      'formatHint': formatHint,
+    }, (reply) => reply as Uint8List);
   }
 
   @override
-  Future<AudioInfo> getAudioInfoBytes(Uint8List inputData, String formatHint) async {
-    try {
-      final result = await methodChannel.invokeMapMethod<String, dynamic>(
-        'getAudioInfoBytes',
-        {'inputData': inputData, 'formatHint': formatHint},
-      );
-      if (result == null) {
-        throw AudioConversionException('Native getAudioInfo returned null');
-      }
-      return AudioInfo(
-        duration: Duration(milliseconds: result['durationMs'] as int),
-        sampleRate: result['sampleRate'] as int,
-        channels: result['channels'] as int,
-        bitRate: result['bitRate'] as int,
-        format: result['format'] as String,
-      );
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown error',
-        details: e.details?.toString(),
-      );
-    }
+  Future<AudioInfo> getAudioInfoBytes(Uint8List inputData, String formatHint) {
+    return _invoke('getAudioInfoBytes', {
+      'inputData': inputData,
+      'formatHint': formatHint,
+    }, _parseAudioInfo);
   }
 
   @override
@@ -224,28 +196,14 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     Duration start,
     Duration end, {
     String outputFormat = 'wav',
-  }) async {
-    try {
-      final result = await methodChannel.invokeMethod<Uint8List>(
-        'trimAudioBytes',
-        {
-          'inputData': inputData,
-          'formatHint': formatHint,
-          'startMs': start.inMilliseconds,
-          'endMs': end.inMilliseconds,
-          'outputFormat': outputFormat,
-        },
-      );
-      if (result == null) {
-        throw AudioConversionException('Native trimAudio returned null');
-      }
-      return result;
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown error',
-        details: e.details?.toString(),
-      );
-    }
+  }) {
+    return _invoke('trimAudioBytes', {
+      'inputData': inputData,
+      'formatHint': formatHint,
+      'startMs': start.inMilliseconds,
+      'endMs': end.inMilliseconds,
+      'outputFormat': outputFormat,
+    }, (reply) => reply as Uint8List);
   }
 
   @override
@@ -254,26 +212,125 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
     String formatHint,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
-  }) async {
-    try {
-      final result = await methodChannel.invokeListMethod<double>(
-        'getWaveformBytes',
-        {
-          'inputData': inputData,
-          'formatHint': formatHint,
-          'numberOfSamples': numberOfSamples,
-          'normalization': normalization.wireValue,
-        },
-      );
-      if (result == null) {
-        throw AudioConversionException('Native getWaveform returned null');
-      }
-      return result;
-    } on PlatformException catch (e) {
-      throw AudioConversionException(
-        e.message ?? 'Unknown error',
-        details: e.details?.toString(),
-      );
-    }
+  }) {
+    return _invoke('getWaveformBytes', {
+      'inputData': inputData,
+      'formatHint': formatHint,
+      'numberOfSamples': numberOfSamples,
+      'normalization': normalization.wireValue,
+    }, _parseWaveform);
+  }
+
+  @override
+  Future<String> convertTo(
+    String inputPath,
+    String outputPath, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+    int? bitRate,
+    ProgressCallback? onProgress,
+  }) {
+    return _withProgress(onProgress, (progressId) {
+      final method = switch (format) {
+        AudioFormat.wav => 'convertToWav',
+        AudioFormat.m4a => 'convertToM4a',
+      };
+      return _invoke(method, {
+        'inputPath': inputPath,
+        'outputPath': outputPath,
+        'sampleRate': ?sampleRate,
+        'channels': ?channels,
+        if (format == AudioFormat.wav) 'bitDepth': ?bitDepth,
+        if (format == AudioFormat.m4a) 'bitRate': ?bitRate,
+        'progressId': ?progressId,
+      }, (reply) => reply as String);
+    });
+  }
+
+  @override
+  Future<Uint8List> convertToBytes(
+    Uint8List inputData,
+    String formatHint, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+    bool includeHeader = true,
+    int? bitRate,
+    ProgressCallback? onProgress,
+  }) {
+    return _withProgress(onProgress, (progressId) {
+      final method = switch (format) {
+        AudioFormat.wav => 'convertToWavBytes',
+        AudioFormat.m4a => 'convertToM4aBytes',
+      };
+      return _invoke(method, {
+        'inputData': inputData,
+        'formatHint': formatHint,
+        'sampleRate': ?sampleRate,
+        'channels': ?channels,
+        if (format == AudioFormat.wav) 'bitDepth': ?bitDepth,
+        if (format == AudioFormat.wav && !includeHeader) 'includeHeader': false,
+        if (format == AudioFormat.m4a) 'bitRate': ?bitRate,
+        'progressId': ?progressId,
+      }, (reply) => reply as Uint8List);
+    });
+  }
+
+  @override
+  Future<String> trim(
+    String inputPath,
+    String outputPath,
+    Duration start,
+    Duration end, {
+    ProgressCallback? onProgress,
+  }) {
+    return _withProgress(onProgress, (progressId) {
+      return _invoke('trimAudio', {
+        'inputPath': inputPath,
+        'outputPath': outputPath,
+        'startMs': start.inMilliseconds,
+        'endMs': end.inMilliseconds,
+        'progressId': ?progressId,
+      }, (reply) => reply as String);
+    });
+  }
+
+  @override
+  Future<Uint8List> trimBytes(
+    Uint8List inputData,
+    String formatHint,
+    Duration start,
+    Duration end, {
+    AudioFormat outputFormat = AudioFormat.wav,
+    ProgressCallback? onProgress,
+  }) {
+    return _withProgress(onProgress, (progressId) {
+      return _invoke('trimAudioBytes', {
+        'inputData': inputData,
+        'formatHint': formatHint,
+        'startMs': start.inMilliseconds,
+        'endMs': end.inMilliseconds,
+        'outputFormat': outputFormat.wireValue,
+        'progressId': ?progressId,
+      }, (reply) => reply as Uint8List);
+    });
+  }
+}
+
+/// Passes progress to a [ProgressCallback] only when it went up.
+class _ProgressListener {
+  _ProgressListener(this._callback);
+
+  final ProgressCallback _callback;
+  double _last = -1;
+
+  void report(double progress) {
+    final value = progress.clamp(0.0, 1.0);
+    if (value <= _last) return;
+    _last = value;
+    _callback(value);
   }
 }
