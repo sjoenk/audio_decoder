@@ -355,7 +355,7 @@ The exact list depends on the OS version and installed codecs. You can always ca
 | iOS | 13.0 |
 | macOS | 10.15 |
 | Android | API 24 |
-| Windows | 7+ |
+| Windows | 7+ (on "N" editions, with the Media Feature Pack installed) |
 | Linux | GStreamer 1.0+ with the plugins for your formats (e.g. `gstreamer1.0-plugins-good`, `-bad`, `-ugly`, `-libav`) |
 | Web | Modern browser with Web Audio API |
 
