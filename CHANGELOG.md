@@ -21,6 +21,7 @@ If you do not extend `AudioDecoderPlatform` yourself, nothing here affects you.
 * `getWaveform` and `getWaveformBytes` take `onProgress` and `cancelToken`, and `convertTo`, `convertToBytes`, `trim` and `trimBytes` take `cancelToken`. An override has to add these named parameters.
 * `AudioDecoder.convertToWav`, `convertToM4a` and their bytes versions now call `convertTo` and `convertToBytes`, whose default implementations still call the old methods.
 * Native code gets a `cancel` call with the `progressId` of the call to stop, and answers a stopped call with the error code `CANCELLED`.
+* 1.0.0 will also remove `trimAudio` and `trimAudioBytes` from `AudioDecoderPlatform`. Override `trim` and `trimBytes` instead.
 
 ## 0.9.2
 

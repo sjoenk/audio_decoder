@@ -66,7 +66,7 @@ Or install via the command line:
 flutter pub add audio_decoder
 ```
 
-No additional setup is needed — the plugin uses built-in platform APIs.
+The plugin requires Flutter 3.44 or later (Dart 3.10). No additional setup is needed — it uses built-in platform APIs.
 
 On **Linux**, GStreamer is required (pre-installed on most distributions). If needed:
 
@@ -292,6 +292,8 @@ try {
 | `trimAudioBytes(..., outputFormat: 'm4a')` | `trimBytes(..., outputFormat: AudioFormat.m4a)` |
 | `AudioConversionException` | `AudioDecoderException` (the same class) |
 | `AudioDecoder()` | Nothing: call the static methods directly |
+
+If you extend `AudioDecoderPlatform` yourself, 1.0.0 also removes `trimAudio` and `trimAudioBytes` from it: override `trim` and `trimBytes` instead.
 
 ## Supported formats
 
