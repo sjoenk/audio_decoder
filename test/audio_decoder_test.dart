@@ -160,29 +160,6 @@ void main() {
     expect(fakePlatform.lastNormalization, WaveformNormalization.perFile);
   });
 
-  test('deprecated trimAudio still delegates to platform', () async {
-    AudioDecoderPlatform.instance = MockAudioDecoderPlatform();
-    expect(
-      // ignore: deprecated_member_use_from_same_package
-      await AudioDecoder.trimAudio('/in.mp3', '/out.wav', Duration.zero, const Duration(seconds: 1)),
-      '/out.wav',
-    );
-  });
-
-  test('deprecated trimAudioBytes still forwards a string outputFormat', () async {
-    final fakePlatform = MockAudioDecoderPlatform();
-    AudioDecoderPlatform.instance = fakePlatform;
-    // ignore: deprecated_member_use_from_same_package
-    await AudioDecoder.trimAudioBytes(
-      Uint8List(1),
-      formatHint: 'mp3',
-      start: Duration.zero,
-      end: const Duration(seconds: 1),
-      outputFormat: 'm4a',
-    );
-    expect(fakePlatform.lastOutputFormat, 'm4a');
-  });
-
   test('AudioFormat wireValue is the contract with native side', () {
     expect(AudioFormat.wav.wireValue, 'wav');
     expect(AudioFormat.m4a.wireValue, 'm4a');
@@ -195,13 +172,6 @@ void main() {
     expect(a == b, isTrue);
     expect(a.hashCode, b.hashCode);
     expect(a == c, isFalse);
-  });
-
-  test('AudioConversionException is a deprecated alias of AudioDecoderException', () {
-    // ignore: deprecated_member_use_from_same_package
-    const AudioDecoderException e = AudioConversionException('x', code: 'C');
-    expect(e, isA<AudioDecoderException>());
-    expect(e.toString(), 'AudioDecoderException [C]: x');
   });
 
   test('WaveformNormalization wireValue is the contract with native side', () {

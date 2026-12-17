@@ -1,3 +1,18 @@
+## 1.0.0
+
+The first stable release. It removes the names that 0.9.2 deprecated and changes nothing else: if your code builds on 0.9.2 without deprecation warnings, it builds on 1.0.0 unchanged. From here on, breaking changes only come with a new major version.
+
+**Breaking changes**
+
+| Removed | Use instead |
+|---|---|
+| `AudioDecoder.trimAudio(input, output, start, end)` | `AudioDecoder.trim(input, output, start: start, end: end)` |
+| `AudioDecoder.trimAudioBytes(..., outputFormat: 'm4a')` | `AudioDecoder.trimBytes(..., outputFormat: AudioFormat.m4a)` |
+| `AudioConversionException` | `AudioDecoderException` |
+| `AudioDecoder()` | Nothing: call the static methods directly. `AudioDecoder` is now an `abstract final class`. |
+
+`AudioDecoderPlatform` does not change, so platform implementations written for 0.9.2 keep working.
+
 ## 0.9.2
 
 Nothing breaks in this release. A few names are deprecated and will be removed in 1.0.0; see **Coming in 1.0.0** below.

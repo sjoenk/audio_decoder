@@ -6,7 +6,6 @@ import 'audio_info.dart';
 import 'format_options.dart';
 import 'waveform_normalization.dart';
 
-export 'audio_conversion_exception.dart';
 export 'audio_decoder_exception.dart';
 export 'audio_format.dart';
 export 'audio_info.dart';
@@ -25,12 +24,7 @@ export 'waveform_normalization.dart';
 /// On web only the bytes-based methods are available; the file-based methods
 /// fail with an [UnsupportedError]. M4A output (`convertToM4aBytes`, and
 /// `trimBytes` with [AudioFormat.m4a]) is not available on web either.
-final class AudioDecoder {
-  /// [AudioDecoder] only has static methods, so there is no reason to create
-  /// one.
-  @Deprecated('AudioDecoder only has static methods. This constructor will be removed in 1.0.0.')
-  const AudioDecoder();
-
+abstract final class AudioDecoder {
   /// Converts an audio file (MP3, M4A, AAC, etc.) to WAV format.
   ///
   /// [inputPath] is the absolute path to the source audio file.
@@ -209,20 +203,6 @@ final class AudioDecoder {
     return AudioDecoderPlatform.instance.trim(inputPath, outputPath, start, end, onProgress: onProgress);
   }
 
-  /// Trims the audio file to the specified time range.
-  ///
-  /// Unlike [trim], it leaves checking the range to the platform.
-  ///
-  /// Use [trim] instead, which takes `start:` and `end:` as named parameters:
-  /// `trimAudio(input, output, start, end)` becomes
-  /// `trim(input, output, start: start, end: end)`.
-  @Deprecated(
-    'Use trim(inputPath, outputPath, start: start, end: end) instead. '
-    'trimAudio will be removed in 1.0.0.',
-  )
-  static Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) =>
-      AudioDecoderPlatform.instance.trimAudio(inputPath, outputPath, start, end);
-
   /// Extracts waveform amplitude data from the audio file.
   ///
   /// Returns a list of [numberOfSamples] amplitude values in the range 0.0–1.0.
@@ -380,26 +360,6 @@ final class AudioDecoder {
       outputFormat: outputFormat,
       onProgress: onProgress,
     );
-  }
-
-  /// Trims audio bytes to the specified time range.
-  ///
-  /// Unlike [trimBytes], it leaves checking the range to the platform.
-  ///
-  /// Use [trimBytes] instead, which takes an [AudioFormat] as `outputFormat`:
-  /// `outputFormat: 'm4a'` becomes `outputFormat: AudioFormat.m4a`.
-  @Deprecated(
-    'Use trimBytes(..., outputFormat: AudioFormat.wav) instead. '
-    'trimAudioBytes will be removed in 1.0.0.',
-  )
-  static Future<Uint8List> trimAudioBytes(
-    Uint8List inputData, {
-    required String formatHint,
-    required Duration start,
-    required Duration end,
-    String outputFormat = 'wav',
-  }) {
-    return AudioDecoderPlatform.instance.trimAudioBytes(inputData, formatHint, start, end, outputFormat: outputFormat);
   }
 
   /// Extracts waveform amplitude data from audio bytes.
