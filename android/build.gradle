@@ -74,11 +74,15 @@ android {
 
 // Under built-in Kotlin, jvmTarget already follows
 // compileOptions.targetCompatibility (17, as set above). Set it on the KGP path
-// too, through the kotlin extension (kotlinOptions is deprecated in KGP 2.x).
+// too: through the kotlin extension's compilerOptions where the app's KGP has
+// them (kotlinOptions is deprecated in KGP 2.x), and through kotlinOptions,
+// as in 0.8.1, on an older KGP.
 plugins.withId("org.jetbrains.kotlin.android") {
-    kotlin {
-        compilerOptions {
-            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
-        }
+    def kotlinExtension = project.extensions.getByName("kotlin")
+    if (kotlinExtension.hasProperty("compilerOptions")) {
+        kotlinExtension.compilerOptions.jvmTarget.set(
+                org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    } else {
+        android.kotlinOptions.jvmTarget = "17"
     }
 }
