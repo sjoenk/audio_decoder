@@ -11,9 +11,11 @@ A lightweight Flutter plugin for converting, trimming, and analyzing audio files
 
 - Convert MP3, M4A, AAC, FLAC, OGG, WMA, AIFF, and more to WAV
 - Convert any audio format to M4A (AAC) — compressed output
+- Choose the output sample rate, channels, bit depth (WAV) and bit rate (M4A)
 - Get audio metadata (duration, sample rate, channels, bit rate, format)
 - Trim audio files to a specific time range
 - Extract waveform amplitude data for visualization
+- Progress callbacks, and cancelling a running call with `AudioCancelToken`
 - **Bytes API** — work with in-memory audio (`Uint8List`) without file paths
 - Uses native platform APIs — no FFmpeg or other heavy dependencies (Android bundles a ~60 KB MP3 decoder, see below)
 - Supports Android, iOS, macOS, Windows, Linux, and Web
@@ -304,7 +306,7 @@ The native decoders may support additional formats. You can always call `convert
 ### WAV
 - PCM signed little-endian (16-bit by default, configurable to 8, 24, or 32-bit)
 - Sample rate and channel count default to source values, optionally overridable
-- Standard 44-byte RIFF/WAVE header (can be omitted with `includeHeader: false` in `convertToWavBytes` for raw PCM output)
+- Standard 44-byte RIFF/WAVE header (can be omitted for raw PCM output with `includeHeader: false` in `convertToWavBytes`, or `WavOptions(includeHeader: false)` in `convertToBytes`)
 
 ### M4A
 - AAC-LC encoding at 128 kbps, configurable with `M4aOptions(bitRate: ...)` in `convertTo` / `convertToBytes`

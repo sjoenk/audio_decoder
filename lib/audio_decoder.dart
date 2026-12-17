@@ -25,6 +25,10 @@ export 'waveform_normalization.dart';
 /// [ArgumentError] for invalid arguments and an [AudioDecoderException] when
 /// the platform cannot read, decode or write the audio.
 ///
+/// The conversion, trim and waveform methods take an `onProgress` callback
+/// and an [AudioCancelToken] to stop them; a cancelled call fails with an
+/// [AudioDecoderException] whose [AudioDecoderException.isCancelled] is true.
+///
 /// On web only the bytes-based methods are available; the file-based methods
 /// fail with an [UnsupportedError]. M4A output (`convertToM4aBytes`, and
 /// `trimBytes` with [AudioFormat.m4a]) is not available on web either.

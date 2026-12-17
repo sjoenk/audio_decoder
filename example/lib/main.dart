@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +29,9 @@ class _MyAppState extends State<MyApp> {
   _StatusType _statusType = _StatusType.ready;
   bool _busy = false;
   List<double>? _waveform;
+
+  /// Cancels the running long conversion; null when none runs.
+  AudioCancelToken? _cancelToken;
 
   // ---------------------------------------------------------------------------
   // Business logic
@@ -116,6 +121,88 @@ class _MyAppState extends State<MyApp> {
       });
     } finally {
       setState(() => _busy = false);
+    }
+  }
+
+  /// Writes [duration] of a 440 Hz tone as a 16-bit mono WAV file, long
+  /// enough to watch the progress and to cancel the conversion.
+  Future<String> _writeLongWav(Duration duration) async {
+    const sampleRate = 44100;
+    final frames = sampleRate * duration.inSeconds;
+    final bytes = Uint8List(44 + frames * 2);
+    final data = ByteData.view(bytes.buffer);
+    void ascii(int offset, String text) => bytes.setAll(offset, text.codeUnits);
+    ascii(0, 'RIFF');
+    data.setUint32(4, 36 + frames * 2, Endian.little);
+    ascii(8, 'WAVEfmt ');
+    data.setUint32(16, 16, Endian.little);
+    data.setUint16(20, 1, Endian.little); // PCM
+    data.setUint16(22, 1, Endian.little); // mono
+    data.setUint32(24, sampleRate, Endian.little);
+    data.setUint32(28, sampleRate * 2, Endian.little);
+    data.setUint16(32, 2, Endian.little);
+    data.setUint16(34, 16, Endian.little);
+    ascii(36, 'data');
+    data.setUint32(40, frames * 2, Endian.little);
+    for (var i = 0; i < frames; i++) {
+      final sample = (math.sin(2 * math.pi * 440 * i / sampleRate) * 8000).round();
+      data.setInt16(44 + i * 2, sample, Endian.little);
+    }
+    final file = File('${Directory.systemTemp.path}/long_tone.wav');
+    await file.writeAsBytes(bytes);
+    return file.path;
+  }
+
+  /// Converts a three-minute recording to M4A with `convertTo`, showing the
+  /// progress, and lets the user cancel it with [_cancelToken].
+  Future<void> _convertLongWithProgress() async {
+    if (_busy) return;
+
+    final token = AudioCancelToken();
+    setState(() {
+      _busy = true;
+      _cancelToken = token;
+      _statusType = _StatusType.loading;
+      _status = 'Writing a three-minute test recording...';
+    });
+
+    try {
+      final inputPath = await _writeLongWav(const Duration(minutes: 3));
+      final outputPath = '${Directory.systemTemp.path}/long_tone_converted.m4a';
+      final result = await AudioDecoder.convertTo(
+        inputPath,
+        outputPath,
+        format: AudioFormat.m4a,
+        options: const M4aOptions(bitRate: 96000),
+        onProgress: (progress) {
+          setState(() => _status = 'Converting three minutes to M4A: ${(progress * 100).round()}%');
+        },
+        cancelToken: token,
+      );
+      final outputSize = await File(result).length();
+
+      setState(() {
+        _statusType = _StatusType.success;
+        _status =
+            'Converted three minutes → M4A at 96 kbps\n\n'
+            'Output: ${result.split('/').last}\n'
+            'Size: ${(outputSize / 1024).toStringAsFixed(1)} KB';
+      });
+    } on AudioDecoderException catch (e) {
+      setState(() {
+        if (e.isCancelled) {
+          _statusType = _StatusType.ready;
+          _status = 'Conversion cancelled. The partial M4A file was removed.';
+        } else {
+          _statusType = _StatusType.error;
+          _status = 'Conversion failed: $e';
+        }
+      });
+    } finally {
+      setState(() {
+        _busy = false;
+        _cancelToken = null;
+      });
     }
   }
 
@@ -593,6 +680,23 @@ class _MyAppState extends State<MyApp> {
                           label: 'WAV → M4A',
                           icon: Icons.audio_file,
                           onPressed: (_busy || kIsWeb) ? null : () => _convertToM4a(_kTestToneWav),
+                        ),
+                      ],
+                    ),
+                    _sectionCard(
+                      title: 'Progress & cancel',
+                      icon: Icons.timelapse,
+                      children: [
+                        if (kIsWeb) _webUnsupportedNote(),
+                        _actionButton(
+                          label: 'Three minutes → M4A with progress',
+                          icon: Icons.timelapse,
+                          onPressed: (_busy || kIsWeb) ? null : _convertLongWithProgress,
+                        ),
+                        _actionButton(
+                          label: 'Cancel',
+                          icon: Icons.cancel_outlined,
+                          onPressed: _cancelToken == null ? null : () => _cancelToken!.cancel(),
                         ),
                       ],
                     ),

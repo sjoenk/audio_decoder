@@ -11,6 +11,8 @@ Nothing breaks for apps in this release. Platform implementations that extend `A
 
 * iOS and macOS: the Swift package depends on Flutter's `FlutterFramework` package, as Flutter 3.41 and later expect, so Flutter no longer warns about it and the plugin builds after the Flutter framework.
 * Linux: a cancel also stops the AAC encoder of an M4A conversion.
+* The example app has a "Progress & cancel" section: three minutes of audio converted to M4A with `convertTo`, with the progress and a Cancel button.
+* The README and API documentation cover progress, cancelling and the format settings.
 
 **For platform implementations**
 
