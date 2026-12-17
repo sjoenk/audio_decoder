@@ -1,3 +1,24 @@
+## 1.0.0
+
+The API is now stable: breaking changes will only come with a new major version. 1.0.0 cleans up the API once more first; see [Migrating from 0.9 to 1.0](https://pub.dev/packages/audio_decoder#migrating-from-09-to-10) in the README.
+
+**Breaking changes**
+
+* `trimAudio` takes `start:` and `end:` as named parameters, like `trimAudioBytes` already did.
+* `trimAudioBytes` takes an `AudioFormat` (`AudioFormat.wav` or `AudioFormat.m4a`) as `outputFormat` instead of the strings `'wav'` and `'m4a'`.
+* `AudioDecoder` is an `abstract final class` and can no longer be instantiated. It only ever had static methods.
+* For platform implementations only: `AudioDecoderPlatform.trimAudioBytes` takes an `AudioFormat`, and `convertToWavBytes` takes `bool includeHeader = true` instead of `bool? includeHeader`.
+
+**Improvements**
+
+* `AudioConversionException` is renamed to `AudioDecoderException`. `AudioConversionException` stays as a deprecated alias until 2.0.0, so existing `catch` clauses keep working.
+* `AudioDecoderException` has a `code` with the platform's error code (such as `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and a `const` constructor.
+* `trimAudio` and `trimAudioBytes` reject a negative `start`, or an `end` that is not after `start`, with an `ArgumentError` before anything is decoded. Each platform used to report this in its own way.
+* Invalid arguments are reported through the returned `Future` on every method. `convertToWav`, `convertToWavBytes`, `getWaveform` and `getWaveformBytes` used to throw their `ArgumentError` synchronously.
+* A reply from native code that cannot be read now fails with an `AudioDecoderException` instead of a `TypeError`.
+* `AudioInfo` has value equality (`==` and `hashCode`).
+* The API documentation says which methods are not available on web, and documents the methods of `AudioDecoderPlatform`.
+
 ## 0.9.1
 
 * **Android: built-in Kotlin, no Kotlin Gradle Plugin.** The plugin no longer applies the Kotlin Gradle Plugin (KGP) or puts it on its build classpath, so Flutter no longer warns that it "applies Kotlin Gradle Plugin (KGP)" (future Flutter versions will refuse such plugins). With AGP 9, AGP compiles the plugin's Kotlin itself; on AGP 8, or with `android.builtInKotlin=false`, the Flutter Gradle Plugin applies the app's KGP to it. Kotlin still targets JVM 17, minSdk is still 24, and nothing changes on devices.

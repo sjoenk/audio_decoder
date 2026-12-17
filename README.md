@@ -55,7 +55,7 @@ Add `audio_decoder` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  audio_decoder: ^0.9.1
+  audio_decoder: ^1.0.0
 ```
 
 Or install via the command line:
@@ -122,8 +122,8 @@ print(info.format);     // "mp3"
 final trimmed = await AudioDecoder.trimAudio(
   '/path/to/song.mp3',
   '/path/to/clip.wav',         // .wav or .m4a
-  Duration(seconds: 10),       // start
-  Duration(seconds: 30),       // end
+  start: Duration(seconds: 10),
+  end: Duration(seconds: 30),
 );
 ```
 
@@ -197,6 +197,7 @@ final trimmed = await AudioDecoder.trimAudioBytes(
   formatHint: 'mp3',
   start: Duration(seconds: 10),
   end: Duration(seconds: 30),
+  outputFormat: AudioFormat.wav, // default; AudioFormat.m4a is not available on web
 );
 
 // Extract waveform from bytes (also accepts an optional `normalization` parameter)
@@ -211,13 +212,33 @@ The `formatHint` parameter tells the native decoder what format the bytes are in
 
 ### Error handling
 
+Every method reports failures through the returned `Future`:
+
+- `ArgumentError` for invalid arguments, such as a sample rate of 0 or a trim range whose end is not after its start.
+- `AudioDecoderException` when the platform cannot read, decode or write the audio. Its `code` holds the platform's error code (for example `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and `details` any extra information.
+- `UnsupportedError` for the file-based methods on web.
+
 ```dart
 try {
   await AudioDecoder.convertToWav(inputPath, outputPath);
-} on AudioConversionException catch (e) {
-  print('Conversion failed: ${e.message}');
+} on AudioDecoderException catch (e) {
+  print('Conversion failed (${e.code}): ${e.message}');
 }
 ```
+
+## Migrating from 0.9 to 1.0
+
+1.0.0 makes three small breaking changes to the API:
+
+| 0.9 | 1.0 |
+|---|---|
+| `trimAudio(input, output, start, end)` | `trimAudio(input, output, start: start, end: end)` |
+| `trimAudioBytes(..., outputFormat: 'm4a')` | `trimAudioBytes(..., outputFormat: AudioFormat.m4a)` |
+| `AudioDecoder()` compiled, but did nothing | `AudioDecoder` cannot be instantiated; call its static methods |
+
+`AudioConversionException` is now called `AudioDecoderException`. The old name still works as a deprecated alias, so `on AudioConversionException catch (e)` keeps catching every error until 2.0.0.
+
+If you implement `AudioDecoderPlatform` yourself: `trimAudioBytes` takes an `AudioFormat` instead of a `String`, and `convertToWavBytes` takes `bool includeHeader = true` instead of `bool? includeHeader`.
 
 ## Supported formats
 
@@ -225,7 +246,7 @@ The `needsConversion` helper recognizes these extensions:
 
 `.mp3` `.m4a` `.aac` `.mp4` `.ogg` `.oga` `.opus` `.flac` `.wma` `.aiff` `.aif` `.amr` `.caf` `.alac` `.webm`
 
-The native decoders may support additional formats. You can always call `convertToWav` directly on any file — it will throw an `AudioConversionException` if the platform cannot decode it.
+The native decoders may support additional formats. You can always call `convertToWav` directly on any file — it will throw an `AudioDecoderException` if the platform cannot decode it.
 
 ## Output formats
 
