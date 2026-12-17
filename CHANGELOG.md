@@ -1,6 +1,6 @@
 ## 0.9.2
 
-Nothing breaks in this release. A few names are deprecated and will be removed in 1.0.0; see [Deprecations](https://pub.dev/packages/audio_decoder#deprecations) in the README.
+Nothing breaks in this release. A few names are deprecated and will be removed in 1.0.0; see **Coming in 1.0.0** below.
 
 **New**
 
@@ -17,11 +17,16 @@ Nothing breaks in this release. A few names are deprecated and will be removed i
 * A reply from native code that cannot be read fails with an `AudioDecoderException` instead of a `TypeError`.
 * The API documentation says which methods are not available on web, and documents the methods of `AudioDecoderPlatform`.
 
-**Deprecated, to be removed in 1.0.0**
+**Coming in 1.0.0**
 
-* `trimAudio` and `trimAudioBytes`: use `trim` and `trimBytes`.
-* `AudioConversionException`: use `AudioDecoderException`.
-* The `AudioDecoder()` constructor: the class only has static methods.
+1.0.0 removes the names deprecated in this release, and nothing else in the API breaks. Your IDE already shows a warning with the new form for each of them, so once those warnings are gone, moving to 1.0.0 needs no further changes:
+
+| Deprecated in 0.9.2 | Use instead |
+|---|---|
+| `trimAudio(input, output, start, end)` | `trim(input, output, start: start, end: end)` |
+| `trimAudioBytes(..., outputFormat: 'm4a')` | `trimBytes(..., outputFormat: AudioFormat.m4a)` |
+| `AudioConversionException` | `AudioDecoderException` (the same class) |
+| `AudioDecoder()` | Nothing: call the static methods directly |
 
 ## 0.9.1
 

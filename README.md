@@ -226,11 +226,11 @@ try {
 }
 ```
 
-## Deprecations
+## Coming in 1.0.0
 
-0.9.2 deprecates a few names. They keep working, with a warning in your IDE, and will be removed in 1.0.0:
+1.0.0 will remove the names below, which are deprecated since 0.9.2. They keep working until then, with a warning in your IDE that shows the new form. Once those warnings are gone, moving to 1.0.0 needs no further changes.
 
-| Deprecated | Use instead |
+| Deprecated since 0.9.2 | Use instead |
 |---|---|
 | `trimAudio(input, output, start, end)` | `trim(input, output, start: start, end: end)` |
 | `trimAudioBytes(..., outputFormat: 'm4a')` | `trimBytes(..., outputFormat: AudioFormat.m4a)` |
