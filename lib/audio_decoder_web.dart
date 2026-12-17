@@ -53,11 +53,6 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
   }
 
   @override
-  Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) async {
-    throw UnsupportedError('File-based operations are not supported on web. Use trimAudioBytes instead.');
-  }
-
-  @override
   Future<List<double>> getWaveform(
     String path,
     int numberOfSamples, {
@@ -299,15 +294,8 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     }
   }
 
-  @override
-  Future<Uint8List> trimAudioBytes(
-    Uint8List inputData,
-    String formatHint,
-    Duration start,
-    Duration end, {
-    String outputFormat = 'wav',
-  }) async {
-    if (outputFormat == 'm4a') {
+  Future<Uint8List> _trimBytes(Uint8List inputData, Duration start, Duration end, AudioFormat outputFormat) async {
+    if (outputFormat == AudioFormat.m4a) {
       throw AudioDecoderException(
         'M4A encoding is not supported on web',
         details: 'Use AudioFormat.wav as outputFormat instead.',
@@ -449,7 +437,7 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     AudioCancelToken? cancelToken,
   }) async {
     _throwIfCancelled(cancelToken);
-    final result = await trimAudioBytes(inputData, formatHint, start, end, outputFormat: outputFormat.wireValue);
+    final result = await _trimBytes(inputData, start, end, outputFormat);
     return _finish(result, onProgress, cancelToken);
   }
 }

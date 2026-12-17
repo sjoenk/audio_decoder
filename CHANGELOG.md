@@ -1,3 +1,22 @@
+## 1.0.0
+
+The first stable release. It removes the names that 0.9.2 deprecated, and the old trim methods of the platform interface. Nothing else changes: if your code builds on 0.9.2 or 0.9.3 without deprecation warnings, it builds on 1.0.0 unchanged. From here on, breaking changes only come with a new major version.
+
+**Breaking changes**
+
+| Removed | Use instead |
+|---|---|
+| `AudioDecoder.trimAudio(input, output, start, end)` | `AudioDecoder.trim(input, output, start: start, end: end)` |
+| `AudioDecoder.trimAudioBytes(..., outputFormat: 'm4a')` | `AudioDecoder.trimBytes(..., outputFormat: AudioFormat.m4a)` |
+| `AudioConversionException` | `AudioDecoderException` |
+| `AudioDecoder()` | Nothing: call the static methods directly. `AudioDecoder` is now an `abstract final class`. |
+
+**For platform implementations only.** If you do not extend `AudioDecoderPlatform` yourself, nothing here affects you.
+
+* `AudioDecoderPlatform.trimAudio` and `AudioDecoderPlatform.trimAudioBytes` are removed. Override `trim` and `trimBytes` instead; `trimBytes` takes an `AudioFormat` instead of the strings `'wav'` and `'m4a'`.
+* `trim` and `trimBytes` now throw `UnimplementedError` by default, like the other methods, instead of calling the removed methods.
+* The method channel to native code is unchanged.
+
 ## 0.9.3
 
 Nothing breaks for apps in this release. Platform implementations that extend `AudioDecoderPlatform` need a small change; see below.

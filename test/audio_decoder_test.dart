@@ -26,8 +26,14 @@ final class MockAudioDecoderPlatform extends AudioDecoderPlatform with MockPlatf
   );
 
   @override
-  Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) =>
-      Future.value(outputPath);
+  Future<String> trim(
+    String inputPath,
+    String outputPath,
+    Duration start,
+    Duration end, {
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
+  }) => Future.value(outputPath);
 
   WaveformNormalization? lastNormalization;
 
@@ -73,14 +79,16 @@ final class MockAudioDecoderPlatform extends AudioDecoderPlatform with MockPlatf
   );
 
   @override
-  Future<Uint8List> trimAudioBytes(
+  Future<Uint8List> trimBytes(
     Uint8List inputData,
     String formatHint,
     Duration start,
     Duration end, {
-    String outputFormat = 'wav',
+    AudioFormat outputFormat = AudioFormat.wav,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
-    lastOutputFormat = outputFormat;
+    lastOutputFormat = outputFormat.wireValue;
     return Future.value(Uint8List.fromList([0x52, 0x49, 0x46, 0x46]));
   }
 
@@ -164,29 +172,6 @@ void main() {
     expect(fakePlatform.lastNormalization, WaveformNormalization.perFile);
   });
 
-  test('deprecated trimAudio still delegates to platform', () async {
-    AudioDecoderPlatform.instance = MockAudioDecoderPlatform();
-    expect(
-      // ignore: deprecated_member_use_from_same_package
-      await AudioDecoder.trimAudio('/in.mp3', '/out.wav', Duration.zero, const Duration(seconds: 1)),
-      '/out.wav',
-    );
-  });
-
-  test('deprecated trimAudioBytes still forwards a string outputFormat', () async {
-    final fakePlatform = MockAudioDecoderPlatform();
-    AudioDecoderPlatform.instance = fakePlatform;
-    // ignore: deprecated_member_use_from_same_package
-    await AudioDecoder.trimAudioBytes(
-      Uint8List(1),
-      formatHint: 'mp3',
-      start: Duration.zero,
-      end: const Duration(seconds: 1),
-      outputFormat: 'm4a',
-    );
-    expect(fakePlatform.lastOutputFormat, 'm4a');
-  });
-
   test('convertToWav goes through convertTo with progress and cancelToken', () async {
     final fakePlatform = _RecordingPlatform();
     AudioDecoderPlatform.instance = fakePlatform;
@@ -234,13 +219,6 @@ void main() {
     expect(a == b, isTrue);
     expect(a.hashCode, b.hashCode);
     expect(a == c, isFalse);
-  });
-
-  test('AudioConversionException is a deprecated alias of AudioDecoderException', () {
-    // ignore: deprecated_member_use_from_same_package
-    const AudioDecoderException e = AudioConversionException('x', code: 'C');
-    expect(e, isA<AudioDecoderException>());
-    expect(e.toString(), 'AudioDecoderException [C]: x');
   });
 
   test('WaveformNormalization wireValue is the contract with native side', () {

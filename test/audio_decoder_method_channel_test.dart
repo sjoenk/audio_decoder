@@ -94,7 +94,7 @@ void main() {
     });
 
     await expectLater(
-      platform.trimAudio('/in.mp3', '/out.wav', Duration.zero, const Duration(seconds: 1)),
+      platform.trim('/in.mp3', '/out.wav', Duration.zero, const Duration(seconds: 1)),
       throwsA(
         isA<AudioDecoderException>()
             .having((e) => e.code, 'code', 'TRIM_ERROR')
@@ -165,7 +165,7 @@ void main() {
     expect(info.format, 'mp3');
   });
 
-  test('trimAudio sends correct arguments and returns path', () async {
+  test('trim sends correct arguments and returns path', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
       MethodCall methodCall,
     ) async {
@@ -180,7 +180,7 @@ void main() {
     });
 
     expect(
-      await platform.trimAudio(
+      await platform.trim(
         '/input/test.mp3',
         '/output/trimmed.wav',
         const Duration(seconds: 1),
@@ -332,7 +332,7 @@ void main() {
       expect(info.format, 'mp3');
     });
 
-    test('trimAudioBytes sends correct arguments and returns bytes', () async {
+    test('trimBytes sends correct arguments and returns bytes', () async {
       final trimmed = Uint8List.fromList([5, 6, 7]);
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         MethodCall methodCall,
@@ -346,7 +346,7 @@ void main() {
         return trimmed;
       });
 
-      final result = await platform.trimAudioBytes(
+      final result = await platform.trimBytes(
         testInput,
         'mp3',
         const Duration(seconds: 1),
@@ -355,7 +355,7 @@ void main() {
       expect(result, trimmed);
     });
 
-    test('trimAudioBytes sends m4a as outputFormat', () async {
+    test('trimBytes sends m4a as outputFormat', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         MethodCall methodCall,
       ) async {
@@ -363,12 +363,12 @@ void main() {
         return Uint8List(1);
       });
 
-      await platform.trimAudioBytes(
+      await platform.trimBytes(
         testInput,
         'mp3',
         Duration.zero,
         const Duration(seconds: 1),
-        outputFormat: 'm4a',
+        outputFormat: AudioFormat.m4a,
       );
     });
 

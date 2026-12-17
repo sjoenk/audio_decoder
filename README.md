@@ -59,7 +59,7 @@ Add `audio_decoder` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  audio_decoder: ^0.9.3
+  audio_decoder: ^1.0.0
 ```
 
 Or install via the command line:
@@ -303,18 +303,18 @@ try {
 }
 ```
 
-## Deprecated APIs (removed in 1.0.0)
+## Upgrading to 1.0.0
 
-1.0.0 will remove the names below, which are deprecated since 0.9.2. They keep working until then, with a warning in your IDE that shows the new form. Once those warnings are gone, moving to 1.0.0 needs no further changes.
+1.0.0 removed the names below, which were deprecated in 0.9.2. If your code builds on 0.9.2 or 0.9.3 without deprecation warnings, it builds on 1.0.0 unchanged.
 
-| Deprecated since 0.9.2 | Use instead |
+| Removed in 1.0.0 | Use instead |
 |---|---|
 | `trimAudio(input, output, start, end)` | `trim(input, output, start: start, end: end)` |
 | `trimAudioBytes(..., outputFormat: 'm4a')` | `trimBytes(..., outputFormat: AudioFormat.m4a)` |
-| `AudioConversionException` | `AudioDecoderException` (the same class) |
+| `AudioConversionException` | `AudioDecoderException` |
 | `AudioDecoder()` | Nothing: call the static methods directly |
 
-If you extend `AudioDecoderPlatform` yourself, 1.0.0 also removes `trimAudio` and `trimAudioBytes` from it: override `trim` and `trimBytes` instead.
+If you wrote your own platform implementation by extending `AudioDecoderPlatform`: `trimAudio` and `trimAudioBytes` are gone from it too. Override `trim` and `trimBytes` instead.
 
 ## Supported formats
 

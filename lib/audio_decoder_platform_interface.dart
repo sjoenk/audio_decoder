@@ -50,12 +50,6 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     throw UnimplementedError('getAudioInfo() has not been implemented.');
   }
 
-  /// Writes the range [start]–[end] of [inputPath] to [outputPath], in the
-  /// format given by its extension, and returns [outputPath].
-  Future<String> trimAudio(String inputPath, String outputPath, Duration start, Duration end) {
-    throw UnimplementedError('trimAudio() has not been implemented.');
-  }
-
   /// Returns [numberOfSamples] amplitudes in the range 0.0–1.0 for the file at [path].
   ///
   /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
@@ -92,18 +86,6 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     throw UnimplementedError('getAudioInfoBytes() has not been implemented.');
   }
 
-  /// Returns the range [start]–[end] of [inputData], encoded as [outputFormat]
-  /// (`'wav'` or `'m4a'`, the `AudioFormat.wireValue`).
-  Future<Uint8List> trimAudioBytes(
-    Uint8List inputData,
-    String formatHint,
-    Duration start,
-    Duration end, {
-    String outputFormat = 'wav',
-  }) {
-    throw UnimplementedError('trimAudioBytes() has not been implemented.');
-  }
-
   /// Returns [numberOfSamples] amplitudes in the range 0.0–1.0 for [inputData].
   ///
   /// [onProgress] receives the progress from 0.0 to 1.0, and [cancelToken]
@@ -119,10 +101,10 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     throw UnimplementedError('getWaveformBytes() has not been implemented.');
   }
 
-  // The methods below back the API added in 0.9.2. Their default
-  // implementations call the methods above, so a platform implementation
-  // written for an earlier version keeps working, without progress reports,
-  // cancelling and M4A settings. The public `AudioDecoder.convertToWav`,
+  // The methods below back the API added in 0.9.2. The default
+  // implementations of convertTo and convertToBytes call the methods above,
+  // without progress reports, cancelling and M4A settings; trim and
+  // trimBytes have no default. The public `AudioDecoder.convertToWav`,
   // `convertToM4a` and their bytes versions call `convertTo` and
   // `convertToBytes`.
 
@@ -202,7 +184,7 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     ProgressCallback? onProgress,
     AudioCancelToken? cancelToken,
   }) {
-    return trimAudio(inputPath, outputPath, start, end);
+    throw UnimplementedError('trim() has not been implemented.');
   }
 
   /// Returns the range [start]–[end] of [inputData], encoded as [outputFormat].
@@ -218,6 +200,6 @@ abstract base class AudioDecoderPlatform extends PlatformInterface {
     ProgressCallback? onProgress,
     AudioCancelToken? cancelToken,
   }) {
-    return trimAudioBytes(inputData, formatHint, start, end, outputFormat: outputFormat.wireValue);
+    throw UnimplementedError('trimBytes() has not been implemented.');
   }
 }
