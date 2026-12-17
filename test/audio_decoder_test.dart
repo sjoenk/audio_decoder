@@ -321,6 +321,19 @@ void main() {
       );
     });
 
+    test('invalid arguments are reported through the returned Future', () async {
+      late Future<Object?> call;
+      // None of these may throw synchronously.
+      call = AudioDecoder.convertToWav('/in.mp3', '/out.wav', sampleRate: 0);
+      await expectLater(call, throwsArgumentError);
+      call = AudioDecoder.convertToWavBytes(Uint8List(1), formatHint: 'mp3', channels: 0);
+      await expectLater(call, throwsArgumentError);
+      call = AudioDecoder.getWaveform('/in.mp3', numberOfSamples: 0);
+      await expectLater(call, throwsArgumentError);
+      call = AudioDecoder.getWaveformBytes(Uint8List(1), formatHint: 'mp3', numberOfSamples: 0);
+      await expectLater(call, throwsArgumentError);
+    });
+
     test('convertToWav rejects zero sampleRate', () {
       expect(
         () => AudioDecoder.convertToWav('/in.mp3', '/out.wav', sampleRate: 0),

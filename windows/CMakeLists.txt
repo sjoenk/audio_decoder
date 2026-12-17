@@ -48,6 +48,13 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin
   mfplat mfreadwrite mfuuid mf)
+# Media Foundation is missing on Windows "N" editions without the Media
+# Feature Pack. Delay-loading its DLLs keeps the plugin, and so the app, from
+# failing to start there; IsMediaFoundationInstalled() checks for them before
+# any call so that the plugin returns an error instead.
+target_link_libraries(${PLUGIN_NAME} PRIVATE delayimp)
+target_link_options(${PLUGIN_NAME} PRIVATE
+  "/DELAYLOAD:mfplat.dll" "/DELAYLOAD:mfreadwrite.dll")
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an
@@ -71,7 +78,8 @@ enable_testing()
 include(FetchContent)
 FetchContent_Declare(
   googletest
-  URL https://github.com/google/googletest/archive/release-1.11.0.zip
+  URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.zip
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 # Prevent overriding the parent project's compiler/linker settings
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)

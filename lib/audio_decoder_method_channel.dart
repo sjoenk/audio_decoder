@@ -41,6 +41,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
         e.message ?? 'Unknown conversion error',
         details: e.details?.toString(),
       );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native convertToWav returned an unexpected reply',
+        details: e.toString(),
+      );
     }
   }
 
@@ -59,6 +66,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       throw AudioConversionException(
         e.message ?? 'Unknown conversion error',
         details: e.details?.toString(),
+      );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native convertToM4a returned an unexpected reply',
+        details: e.toString(),
       );
     }
   }
@@ -85,6 +99,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
         e.message ?? 'Unknown error',
         details: e.details?.toString(),
       );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native getAudioInfo returned an unexpected reply',
+        details: e.toString(),
+      );
     }
   }
 
@@ -108,6 +129,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       throw AudioConversionException(
         e.message ?? 'Unknown error',
         details: e.details?.toString(),
+      );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native trimAudio returned an unexpected reply',
+        details: e.toString(),
       );
     }
   }
@@ -135,6 +163,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       throw AudioConversionException(
         e.message ?? 'Unknown error',
         details: e.details?.toString(),
+      );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native getWaveform returned an unexpected reply',
+        details: e.toString(),
       );
     }
   }
@@ -170,6 +205,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
         e.message ?? 'Unknown conversion error',
         details: e.details?.toString(),
       );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native convertToWavBytes returned an unexpected reply',
+        details: e.toString(),
+      );
     }
   }
 
@@ -188,6 +230,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       throw AudioConversionException(
         e.message ?? 'Unknown conversion error',
         details: e.details?.toString(),
+      );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native convertToM4aBytes returned an unexpected reply',
+        details: e.toString(),
       );
     }
   }
@@ -213,6 +262,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       throw AudioConversionException(
         e.message ?? 'Unknown error',
         details: e.details?.toString(),
+      );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native getAudioInfoBytes returned an unexpected reply',
+        details: e.toString(),
       );
     }
   }
@@ -245,6 +301,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
         e.message ?? 'Unknown error',
         details: e.details?.toString(),
       );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native trimAudioBytes returned an unexpected reply',
+        details: e.toString(),
+      );
     }
   }
 
@@ -273,6 +336,13 @@ final class MethodChannelAudioDecoder extends AudioDecoderPlatform {
       throw AudioConversionException(
         e.message ?? 'Unknown error',
         details: e.details?.toString(),
+      );
+    } on TypeError catch (e) {
+      // A reply of an unexpected type, from native code that does not match
+      // this version of the plugin.
+      throw AudioConversionException(
+        'Native getWaveformBytes returned an unexpected reply',
+        details: e.toString(),
       );
     }
   }

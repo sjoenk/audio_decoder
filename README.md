@@ -29,12 +29,16 @@ The example app demonstrates all features with a Material 3 interface and wavefo
 
 | Platform | Native API |
 |----------|------------|
-| iOS | AVFoundation (AVAssetReader) |
-| macOS | AVFoundation (AVAssetReader) |
+| iOS | AVFoundation (AVAssetReader); MP3 through [dr_mp3](https://github.com/mackron/dr_libs) |
+| macOS | AVFoundation (AVAssetReader); MP3 through [dr_mp3](https://github.com/mackron/dr_libs) |
 | Android | MediaExtractor + MediaCodec |
 | Windows | Media Foundation (IMFSourceReader) |
 | Linux | GStreamer |
 | Web | Web Audio API |
+
+### iOS and macOS: MP3 through dr_mp3
+
+AVFoundation trims the MP3 decoder delay inconsistently: the same file can decode to lengths 529 frames apart from one call to the next. iOS and macOS therefore decode MP3 with [dr_mp3](https://github.com/mackron/dr_libs) (public domain / MIT-0) for `convertToWav`, `trimAudio` to WAV and `getWaveform`. The output is the same on every run, and `trimAudio` on an MP3 cuts at the exact sample. M4A output still goes through AVFoundation, and if dr_mp3 cannot open a file AVFoundation is used.
 
 ## Getting started
 
@@ -42,7 +46,7 @@ Add `audio_decoder` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  audio_decoder: ^0.8.1
+  audio_decoder: ^0.8.2
 ```
 
 Or install via the command line:
@@ -56,8 +60,10 @@ No additional setup is needed — the plugin uses built-in platform APIs.
 On **Linux**, GStreamer is required (pre-installed on most distributions). If needed:
 
 ```sh
-sudo apt install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+sudo apt install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
+
+M4A output needs a GStreamer AAC encoder. The plugin uses `avenc_aac` from gst-libav when it is installed, and otherwise `fdkaacenc` or `voaacenc` from gst-plugins-bad. Without any of them, M4A conversion fails with an error that says what to install.
 
 ## Usage
 
@@ -233,8 +239,8 @@ The native decoders may support additional formats. You can always call `convert
 | iOS | 13.0 |
 | macOS | 10.15 |
 | Android | API 24 |
-| Windows | 7+ |
-| Linux | GStreamer 1.0+ |
+| Windows | 7+ (on "N" editions, with the Media Feature Pack installed) |
+| Linux | GStreamer 1.0+ with the plugins for your formats (e.g. `gstreamer1.0-plugins-good`, `-bad`, `-ugly`, `-libav`) |
 | Web | Modern browser with Web Audio API |
 
 ### Web limitations

@@ -22,7 +22,8 @@ final class AudioDecoder {
   /// [bitDepth] optionally sets the output bit depth (e.g., 16, 24). Defaults to 16.
   ///
   /// Returns the output path on success.
-  /// Throws [ArgumentError] if [sampleRate], [channels], or [bitDepth] is invalid.
+  /// The returned future fails with [ArgumentError] if [sampleRate], [channels],
+  /// or [bitDepth] is invalid.
   /// Throws [AudioConversionException] on failure.
   static Future<String> convertToWav(
     String inputPath,
@@ -30,7 +31,7 @@ final class AudioDecoder {
     int? sampleRate,
     int? channels,
     int? bitDepth,
-  }) {
+  }) async {
     _validateWavParameters(sampleRate: sampleRate, channels: channels, bitDepth: bitDepth);
     return AudioDecoderPlatform.instance.convertToWav(
       inputPath,
@@ -89,12 +90,14 @@ final class AudioDecoder {
   /// [WaveformNormalization.absolute] when you want to compare loudness across
   /// multiple tracks (a quiet recording will visibly look quieter).
   ///
-  /// Throws [AudioConversionException] if the file cannot be decoded.
+  /// The returned future fails with [ArgumentError] if [numberOfSamples] is
+  /// not positive, and with [AudioConversionException] if the file cannot be
+  /// decoded.
   static Future<List<double>> getWaveform(
     String path, {
     int numberOfSamples = 100,
     WaveformNormalization normalization = WaveformNormalization.perFile,
-  }) {
+  }) async {
     _validateNumberOfSamples(numberOfSamples);
     return AudioDecoderPlatform.instance.getWaveform(
       path,
@@ -164,7 +167,8 @@ final class AudioDecoder {
   /// 44-byte RIFF/WAV header. When false, returns only raw interleaved PCM data.
   ///
   /// Returns the WAV file bytes (or raw PCM bytes if [includeHeader] is false).
-  /// Throws [ArgumentError] if [sampleRate], [channels], or [bitDepth] is invalid.
+  /// The returned future fails with [ArgumentError] if [sampleRate], [channels],
+  /// or [bitDepth] is invalid.
   /// Throws [AudioConversionException] on failure.
   static Future<Uint8List> convertToWavBytes(
     Uint8List inputData, {
@@ -173,7 +177,7 @@ final class AudioDecoder {
     int? channels,
     int? bitDepth,
     bool includeHeader = true,
-  }) {
+  }) async {
     _validateWavParameters(sampleRate: sampleRate, channels: channels, bitDepth: bitDepth);
     return AudioDecoderPlatform.instance.convertToWavBytes(
       inputData,
@@ -234,13 +238,15 @@ final class AudioDecoder {
   /// for details on the available modes. Defaults to
   /// [WaveformNormalization.perFile].
   ///
-  /// Throws [AudioConversionException] if the data cannot be decoded.
+  /// The returned future fails with [ArgumentError] if [numberOfSamples] is
+  /// not positive, and with [AudioConversionException] if the data cannot be
+  /// decoded.
   static Future<List<double>> getWaveformBytes(
     Uint8List inputData, {
     required String formatHint,
     int numberOfSamples = 100,
     WaveformNormalization normalization = WaveformNormalization.perFile,
-  }) {
+  }) async {
     _validateNumberOfSamples(numberOfSamples);
     return AudioDecoderPlatform.instance.getWaveformBytes(
       inputData,
