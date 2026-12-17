@@ -303,7 +303,7 @@ try {
 }
 ```
 
-## Coming in 1.0.0
+## Deprecated APIs (removed in 1.0.0)
 
 1.0.0 will remove the names below, which are deprecated since 0.9.2. They keep working until then, with a warning in your IDE that shows the new form. Once those warnings are gone, moving to 1.0.0 needs no further changes.
 
