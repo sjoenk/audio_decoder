@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <fstream>
 #include <vector>
@@ -31,13 +32,23 @@ class AudioDecoderPlugin : public flutter::Plugin {
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
  private:
-  /// Receives the progress of a decode, from 0.0 to 1.0.
+  /// Receives the progress of a decode, from 0.0 to 1.0. It throws
+  /// CancelledError when Dart cancelled the call, so it is also called when
+  /// the progress is unknown.
   using ProgressFn = std::function<void(double)>;
 
   /// Progress callback for the call with the "progressId" argument in args,
-  /// reporting at most once per percent on the progress event channel;
-  /// nullptr without an id.
+  /// reporting at most once per percent on the progress event channel and
+  /// throwing CancelledError once Dart cancelled the call; nullptr without
+  /// an id.
   ProgressFn ProgressOf(const flutter::EncodableMap* args);
+
+  /// Whether Dart cancelled the call with id; forgets the id.
+  bool TakeCancel(int64_t id);
+
+  /// Ids of calls that Dart asked to cancel and that have not stopped yet.
+  std::set<int64_t> cancelledIds_;
+  std::mutex cancelMutex_;
 
   std::unique_ptr<flutter::EventChannel<flutter::EncodableValue>> progressChannel_;
   std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> progressSink_;
@@ -62,7 +73,8 @@ class AudioDecoderPlugin : public flutter::Plugin {
                         const ProgressFn& onProgress = nullptr);
   flutter::EncodableList GetWaveform(const std::string& path,
                                      int numberOfSamples,
-                                     const std::string& normalization = "perFile");
+                                     const std::string& normalization = "perFile",
+                                     const ProgressFn& onProgress = nullptr);
   void WriteWavHeader(std::ostream& file, uint32_t dataSize,
                       uint32_t sampleRate, uint16_t channels,
                       uint16_t bitsPerSample);

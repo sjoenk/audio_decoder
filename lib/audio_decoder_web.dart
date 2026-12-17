@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_web_plugins/flutter_web_plugins.dart';
 import 'package:web/web.dart' as web;
 
+import 'audio_cancel_token.dart';
 import 'audio_decoder_exception.dart';
 import 'audio_decoder_platform_interface.dart';
 import 'audio_format.dart';
@@ -61,6 +62,8 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     String path,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     throw UnsupportedError('File-based operations are not supported on web. Use getWaveformBytes instead.');
   }
@@ -75,6 +78,7 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     int? bitDepth,
     int? bitRate,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     throw UnsupportedError('File-based operations are not supported on web. Use convertToBytes instead.');
   }
@@ -86,6 +90,7 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     Duration start,
     Duration end, {
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
     throw UnsupportedError('File-based operations are not supported on web. Use trimBytes instead.');
   }
@@ -326,7 +331,19 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     String formatHint,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
+    _throwIfCancelled(cancelToken);
+    final result = await _waveformBytes(inputData, numberOfSamples, normalization);
+    return _finish(result, onProgress, cancelToken);
+  }
+
+  Future<List<double>> _waveformBytes(
+    Uint8List inputData,
+    int numberOfSamples,
+    WaveformNormalization normalization,
+  ) async {
     try {
       final buffer = await _decodeAudioData(inputData);
       final channelData = buffer.getChannelData(0).toDart;
@@ -377,8 +394,21 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     }
   }
 
-  // The Web Audio API decodes in one step without reporting progress, so
-  // these report 1.0 once done.
+  // The Web Audio API decodes in one step without reporting progress and
+  // cannot be stopped, so these report 1.0 once done, and a call whose token
+  // was cancelled meanwhile fails after decoding.
+
+  static void _throwIfCancelled(AudioCancelToken? cancelToken) {
+    if (cancelToken?.isCancelled ?? false) {
+      throw const AudioDecoderException('Cancelled', code: AudioDecoderException.cancelledCode);
+    }
+  }
+
+  static T _finish<T>(T result, ProgressCallback? onProgress, AudioCancelToken? cancelToken) {
+    _throwIfCancelled(cancelToken);
+    onProgress?.call(1.0);
+    return result;
+  }
 
   @override
   Future<Uint8List> convertToBytes(
@@ -391,7 +421,9 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     bool includeHeader = true,
     int? bitRate,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
+    _throwIfCancelled(cancelToken);
     final result = switch (format) {
       AudioFormat.wav => await convertToWavBytes(
         inputData,
@@ -403,8 +435,7 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
       ),
       AudioFormat.m4a => await convertToM4aBytes(inputData, formatHint),
     };
-    onProgress?.call(1.0);
-    return result;
+    return _finish(result, onProgress, cancelToken);
   }
 
   @override
@@ -415,9 +446,10 @@ final class AudioDecoderWeb extends AudioDecoderPlatform {
     Duration end, {
     AudioFormat outputFormat = AudioFormat.wav,
     ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) async {
+    _throwIfCancelled(cancelToken);
     final result = await trimAudioBytes(inputData, formatHint, start, end, outputFormat: outputFormat.wireValue);
-    onProgress?.call(1.0);
-    return result;
+    return _finish(result, onProgress, cancelToken);
   }
 }

@@ -55,7 +55,7 @@ Add `audio_decoder` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  audio_decoder: ^0.9.2
+  audio_decoder: ^0.9.3
 ```
 
 Or install via the command line:
@@ -127,9 +127,35 @@ final pcm = await AudioDecoder.convertToBytes(
 );
 ```
 
-`onProgress` receives values from 0.0 to 1.0, at most once per percent, and 1.0 when the call succeeds. `trim` and `trimBytes` take it too. On web, where the browser decodes in one step, it only reports 1.0.
+`onProgress` receives values from 0.0 to 1.0, at most once per percent, and 1.0 when the call succeeds. Since 0.9.3 every conversion, trim and waveform method takes it, `convertToWav`, `convertToM4a` and `getWaveform` included. On web, where the browser decodes in one step, it only reports 1.0.
 
 M4A output is AAC-LC: encoders accept the common sample rates from 8000 to 48000 Hz and one or two channels. The Windows encoder only accepts 44100 and 48000 Hz, and rounds the bit rate to 96, 128, 160 or 192 kbps.
+
+### Cancel a running call
+
+Pass an `AudioCancelToken` as `cancelToken` to any conversion, trim or waveform method, and call `cancel()` to stop it. The call then fails with an `AudioDecoderException` whose `isCancelled` is true, and a file it was writing is removed.
+
+```dart
+final token = AudioCancelToken();
+
+final conversion = AudioDecoder.convertTo(
+  '/path/to/long_recording.mp3',
+  '/path/to/output.m4a',
+  format: AudioFormat.m4a,
+  cancelToken: token,
+);
+
+// Later, for example when the user leaves the screen:
+token.cancel();
+
+try {
+  await conversion;
+} on AudioDecoderException catch (e) {
+  if (!e.isCancelled) rethrow;
+}
+```
+
+One token can cancel several calls. Cancelling is best effort: a call that finishes before the platform sees the cancel completes normally. On web the browser cannot stop decoding, so a cancelled call fails once decoding is done.
 
 ### Get audio info
 
@@ -243,7 +269,7 @@ The `formatHint` parameter tells the native decoder what format the bytes are in
 Every method reports failures through the returned `Future`:
 
 - `ArgumentError` for invalid arguments, such as a sample rate of 0 or a trim range whose end is not after its start.
-- `AudioDecoderException` when the platform cannot read, decode or write the audio. Its `code` holds the platform's error code (for example `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and `details` any extra information.
+- `AudioDecoderException` when the platform cannot read, decode or write the audio. Its `code` holds the platform's error code (for example `CONVERSION_ERROR` or `INVALID_ARGUMENTS`), and `details` any extra information. A call cancelled with an `AudioCancelToken` has the code `CANCELLED`, and `isCancelled` is true.
 - `UnsupportedError` for the file-based methods on web.
 
 ```dart

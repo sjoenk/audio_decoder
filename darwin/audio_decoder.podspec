@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'audio_decoder'
-  s.version          = '0.9.0'
+  s.version          = '0.9.3'
   s.summary          = 'A lightweight Flutter plugin for converting, trimming, and analyzing audio files.'
   s.description      = <<-DESC
 A lightweight Flutter plugin for converting, trimming, and analyzing audio files using native platform APIs.

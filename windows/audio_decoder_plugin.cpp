@@ -13,6 +13,7 @@
 
 #include <fstream>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -447,6 +448,40 @@ AudioDecoderPlugin::AudioDecoderPlugin() {}
 
 AudioDecoderPlugin::~AudioDecoderPlugin() {}
 
+namespace {
+
+/// Thrown inside a call that Dart cancelled.
+struct CancelledError : std::runtime_error {
+    CancelledError() : std::runtime_error("Cancelled") {}
+};
+
+/// Answers a failed call with code, or with CANCELLED when it was cancelled.
+void Fail(flutter::MethodResult<flutter::EncodableValue>& result,
+          const std::exception& e, const char* code) {
+    if (dynamic_cast<const CancelledError*>(&e)) {
+        result.Error("CANCELLED", "Cancelled");
+    } else {
+        result.Error(code, e.what());
+    }
+}
+
+/// The int "progressId" argument in args, or -1.
+int64_t ProgressIdOf(const flutter::EncodableMap* args) {
+    if (!args) return -1;
+    auto it = args->find(flutter::EncodableValue("progressId"));
+    if (it == args->end()) return -1;
+    if (const auto* id32 = std::get_if<int32_t>(&it->second)) return *id32;
+    if (const auto* id64 = std::get_if<int64_t>(&it->second)) return *id64;
+    return -1;
+}
+
+}  // namespace
+
+bool AudioDecoderPlugin::TakeCancel(int64_t id) {
+    std::lock_guard<std::mutex> lock(cancelMutex_);
+    return cancelledIds_.erase(id) > 0;
+}
+
 AudioDecoderPlugin::ProgressFn AudioDecoderPlugin::ProgressOf(const flutter::EncodableMap* args) {
     if (!args) return nullptr;
     auto it = args->find(flutter::EncodableValue("progressId"));
@@ -460,7 +495,12 @@ AudioDecoderPlugin::ProgressFn AudioDecoderPlugin::ProgressOf(const flutter::Enc
         return nullptr;
     }
     auto lastPercent = std::make_shared<int>(-1);
-    return [this, id, lastPercent](double fraction) {
+    auto cancelled = std::make_shared<bool>(false);
+    return [this, id, lastPercent, cancelled](double fraction) {
+        if (*cancelled || TakeCancel(id)) {
+            *cancelled = true;
+            throw CancelledError();
+        }
         int percent = static_cast<int>((std::clamp)(fraction, 0.0, 1.0) * 100);
         if (percent <= *lastPercent) return;
         *lastPercent = percent;
@@ -479,7 +519,15 @@ void AudioDecoderPlugin::HandleMethodCall(
 
     const auto* args = std::get_if<flutter::EncodableMap>(method_call.arguments());
 
-    if (method_call.method_name() == "convertToWav") {
+    if (method_call.method_name() == "cancel") {
+        const int64_t id = ProgressIdOf(args);
+        if (id >= 0) {
+            std::lock_guard<std::mutex> lock(cancelMutex_);
+            cancelledIds_.insert(id);
+        }
+        result->Success();
+
+    } else if (method_call.method_name() == "convertToWav") {
         if (!args) {
             result->Error("INVALID_ARGUMENTS", "Arguments map is required");
             return;
@@ -509,7 +557,7 @@ void AudioDecoderPlugin::HandleMethodCall(
                 std::string output = ConvertToWav(inputPath, outputPath, targetSampleRate, targetChannels, targetBitDepth, onProgress);
                 shared_result->Success(flutter::EncodableValue(output));
             } catch (const std::exception& e) {
-                shared_result->Error("CONVERSION_ERROR", e.what());
+                Fail(*shared_result, e, "CONVERSION_ERROR");
             }
         }).detach();
 
@@ -542,7 +590,7 @@ void AudioDecoderPlugin::HandleMethodCall(
                 std::string output = ConvertToM4a(inputPath, outputPath, targetSampleRate, targetChannels, bitRate, onProgress);
                 shared_result->Success(flutter::EncodableValue(output));
             } catch (const std::exception& e) {
-                shared_result->Error("CONVERSION_ERROR", e.what());
+                Fail(*shared_result, e, "CONVERSION_ERROR");
             }
         }).detach();
 
@@ -596,7 +644,7 @@ void AudioDecoderPlugin::HandleMethodCall(
                 std::string output = TrimAudio(inputPath, outputPath, startMs, endMs, onProgress);
                 shared_result->Success(flutter::EncodableValue(output));
             } catch (const std::exception& e) {
-                shared_result->Error("TRIM_ERROR", e.what());
+                Fail(*shared_result, e, "TRIM_ERROR");
             }
         }).detach();
 
@@ -623,12 +671,13 @@ void AudioDecoderPlugin::HandleMethodCall(
 
         auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-        std::thread([this, path, numberOfSamples, normalization, shared_result]() {
+        ProgressFn onProgress = ProgressOf(args);
+        std::thread([this, path, numberOfSamples, normalization, onProgress, shared_result]() {
             try {
-                auto waveform = GetWaveform(path, numberOfSamples, normalization);
+                auto waveform = GetWaveform(path, numberOfSamples, normalization, onProgress);
                 shared_result->Success(flutter::EncodableValue(waveform));
             } catch (const std::exception& e) {
-                shared_result->Error("WAVEFORM_ERROR", e.what());
+                Fail(*shared_result, e, "WAVEFORM_ERROR");
             }
         }).detach();
 
@@ -680,7 +729,7 @@ void AudioDecoderPlugin::HandleMethodCall(
                     throw;
                 }
             } catch (const std::exception& e) {
-                shared_result->Error("CONVERSION_ERROR", e.what());
+                Fail(*shared_result, e, "CONVERSION_ERROR");
             }
         }).detach();
 
@@ -723,7 +772,7 @@ void AudioDecoderPlugin::HandleMethodCall(
                     throw;
                 }
             } catch (const std::exception& e) {
-                shared_result->Error("CONVERSION_ERROR", e.what());
+                Fail(*shared_result, e, "CONVERSION_ERROR");
             }
         }).detach();
 
@@ -798,7 +847,7 @@ void AudioDecoderPlugin::HandleMethodCall(
                     throw;
                 }
             } catch (const std::exception& e) {
-                shared_result->Error("TRIM_ERROR", e.what());
+                Fail(*shared_result, e, "TRIM_ERROR");
             }
         }).detach();
 
@@ -827,11 +876,12 @@ void AudioDecoderPlugin::HandleMethodCall(
 
         auto shared_result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-        std::thread([this, inputData = std::move(inputData), formatHint, numberOfSamples, normalization, shared_result]() {
+        ProgressFn onProgress = ProgressOf(args);
+        std::thread([this, inputData = std::move(inputData), formatHint, numberOfSamples, normalization, onProgress, shared_result]() {
             try {
                 std::string tempInput = WriteTempFile(inputData, formatHint);
                 try {
-                    auto waveform = GetWaveform(tempInput, numberOfSamples, normalization);
+                    auto waveform = GetWaveform(tempInput, numberOfSamples, normalization, onProgress);
                     DeleteFileW(Utf8ToWide(tempInput).c_str());
                     shared_result->Success(flutter::EncodableValue(waveform));
                 } catch (...) {
@@ -839,7 +889,7 @@ void AudioDecoderPlugin::HandleMethodCall(
                     throw;
                 }
             } catch (const std::exception& e) {
-                shared_result->Error("WAVEFORM_ERROR", e.what());
+                Fail(*shared_result, e, "WAVEFORM_ERROR");
             }
         }).detach();
 
@@ -1028,8 +1078,10 @@ AudioDecoderPlugin::PcmInfo AudioDecoderPlugin::DecodeToPcmStream(
                             try {
                                 onChunk(pAudioData + offset, toWrite);
                                 bytesWritten += toWrite;
-                                if (onProgress && expectedBytes > 0) {
-                                    onProgress(static_cast<double>(bytesWritten) / expectedBytes);
+                                if (onProgress) {
+                                    onProgress(expectedBytes > 0
+                                        ? static_cast<double>(bytesWritten) / expectedBytes
+                                        : 0.0);
                                 }
                             } catch (...) {
                                 pBuffer->Unlock();
@@ -1290,7 +1342,7 @@ std::string AudioDecoderPlugin::TrimAudio(
 
 flutter::EncodableList AudioDecoderPlugin::GetWaveform(
     const std::string& path, int numberOfSamples,
-    const std::string& normalization) {
+    const std::string& normalization, const ProgressFn& onProgress) {
 
     // Fail fast on an invalid normalization mode before doing the expensive
     // decode + RMS work below.
@@ -1304,7 +1356,7 @@ flutter::EncodableList AudioDecoderPlugin::GetWaveform(
     WaveformAccumulator accumulator(numberOfSamples);
     DecodeToPcmStream(path, [&](const uint8_t* data, size_t size) {
         accumulator.AddPcm(data, size);
-    });
+    }, -1, -1, -1, -1, -1, nullptr, onProgress);
 
     flutter::EncodableList result;
     for (double value : accumulator.Build(normalization)) {

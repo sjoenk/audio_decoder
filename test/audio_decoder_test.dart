@@ -36,6 +36,8 @@ final class MockAudioDecoderPlatform extends AudioDecoderPlatform with MockPlatf
     String path,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
     lastNormalization = normalization;
     return Future.value(List.filled(numberOfSamples, 0.5));
@@ -90,6 +92,8 @@ final class MockAudioDecoderPlatform extends AudioDecoderPlatform with MockPlatf
     String formatHint,
     int numberOfSamples, {
     WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
   }) {
     lastNormalization = normalization;
     return Future.value(List.filled(numberOfSamples, 0.7));
@@ -181,6 +185,41 @@ void main() {
       outputFormat: 'm4a',
     );
     expect(fakePlatform.lastOutputFormat, 'm4a');
+  });
+
+  test('convertToWav goes through convertTo with progress and cancelToken', () async {
+    final fakePlatform = _RecordingPlatform();
+    AudioDecoderPlatform.instance = fakePlatform;
+    void onProgress(double _) {}
+    final token = AudioCancelToken();
+
+    await AudioDecoder.convertToWav('/in.mp3', '/out.wav', bitDepth: 24, onProgress: onProgress, cancelToken: token);
+    expect(fakePlatform.calls.single, ['convertTo', AudioFormat.wav, 24, onProgress, token]);
+
+    await AudioDecoder.convertToM4aBytes(Uint8List(1), formatHint: 'mp3', cancelToken: token);
+    expect(fakePlatform.calls.last, ['convertToBytes', AudioFormat.m4a, null, null, token]);
+  });
+
+  test('an already cancelled token fails before reaching the platform', () async {
+    final fakePlatform = _RecordingPlatform();
+    AudioDecoderPlatform.instance = fakePlatform;
+    final token = AudioCancelToken()..cancel();
+
+    await expectLater(
+      AudioDecoder.getWaveform('/in.mp3', cancelToken: token),
+      throwsA(isA<AudioDecoderException>().having((e) => e.isCancelled, 'isCancelled', isTrue)),
+    );
+    expect(fakePlatform.calls, isEmpty);
+  });
+
+  test('AudioCancelToken completes whenCancelled once', () async {
+    final token = AudioCancelToken();
+    expect(token.isCancelled, isFalse);
+    token
+      ..cancel()
+      ..cancel();
+    expect(token.isCancelled, isTrue);
+    await token.whenCancelled;
   });
 
   test('AudioFormat wireValue is the contract with native side', () {
@@ -634,4 +673,54 @@ void main() {
       expect(result[0], 0x52); // 'R' from RIFF
     });
   });
+}
+
+/// Records the arguments of convertTo and convertToBytes.
+final class _RecordingPlatform extends MockAudioDecoderPlatform {
+  final calls = <List<Object?>>[];
+
+  @override
+  Future<String> convertTo(
+    String inputPath,
+    String outputPath, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+    int? bitRate,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
+  }) async {
+    calls.add(['convertTo', format, bitDepth, onProgress, cancelToken]);
+    return outputPath;
+  }
+
+  @override
+  Future<Uint8List> convertToBytes(
+    Uint8List inputData,
+    String formatHint, {
+    required AudioFormat format,
+    int? sampleRate,
+    int? channels,
+    int? bitDepth,
+    bool includeHeader = true,
+    int? bitRate,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
+  }) async {
+    calls.add(['convertToBytes', format, bitDepth, onProgress, cancelToken]);
+    return Uint8List(1);
+  }
+
+  @override
+  Future<List<double>> getWaveform(
+    String path,
+    int numberOfSamples, {
+    WaveformNormalization normalization = WaveformNormalization.perFile,
+    ProgressCallback? onProgress,
+    AudioCancelToken? cancelToken,
+  }) async {
+    calls.add(['getWaveform']);
+    return const [];
+  }
 }

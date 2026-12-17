@@ -17,6 +17,12 @@ final class AudioDecoderException implements Exception {
   /// Optional platform-specific details about the failure.
   final String? details;
 
+  /// The [code] of a call that was cancelled with an `AudioCancelToken`.
+  static const cancelledCode = 'CANCELLED';
+
+  /// Whether the call was cancelled with an `AudioCancelToken`.
+  bool get isCancelled => code == cancelledCode;
+
   /// Creates an [AudioDecoderException] with the given [message] and
   /// optional [code] and [details].
   const AudioDecoderException(this.message, {this.code, this.details});
