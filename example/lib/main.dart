@@ -240,7 +240,7 @@ class _MyAppState extends State<MyApp> {
     }
   }
 
-  Future<void> _trimAudio(String assetPath) async {
+  Future<void> _trim(String assetPath) async {
     if (_busy) return;
 
     setState(() {
@@ -435,7 +435,7 @@ class _MyAppState extends State<MyApp> {
     }
   }
 
-  Future<void> _trimAudioBytes(String assetPath) async {
+  Future<void> _trimBytes(String assetPath) async {
     if (_busy) return;
 
     final ext = assetPath.split('.').last;
@@ -735,7 +735,7 @@ class _MyAppState extends State<MyApp> {
                         _actionButton(
                           label: 'Trim MP3 (0.2s – 0.8s) → WAV',
                           icon: Icons.content_cut,
-                          onPressed: (_busy || kIsWeb) ? null : () => _trimAudio(_kTestToneMp3),
+                          onPressed: (_busy || kIsWeb) ? null : () => _trim(_kTestToneMp3),
                         ),
                       ],
                     ),
@@ -761,7 +761,7 @@ class _MyAppState extends State<MyApp> {
                         _actionButton(
                           label: 'Trim MP3 (0.2s – 0.8s, bytes)',
                           icon: Icons.content_cut,
-                          onPressed: _busy ? null : () => _trimAudioBytes(_kTestToneMp3),
+                          onPressed: _busy ? null : () => _trimBytes(_kTestToneMp3),
                         ),
                         _actionButton(
                           label: 'Get Waveform (bytes)',
