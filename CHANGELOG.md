@@ -1,3 +1,30 @@
+## 0.9.3
+
+Nothing breaks in this release.
+
+**New**
+
+* **Format settings for every output format** (#13). `convertTo` and `convertToBytes` take the output format as an `AudioFormat`, with settings for it in `WavOptions` (bit depth, header) or `M4aOptions` (bit rate). M4A output can now change the sample rate, channel count and bit rate, which `convertToM4a` could not.
+* **Progress callback** (#16). `convertTo`, `convertToBytes`, `trim` and `trimBytes` take an `onProgress` callback that receives the progress from 0.0 to 1.0, at most once per percent, and 1.0 when the call succeeds. On web, where the browser decodes in one step, it only reports 1.0.
+* `ProgressCallback`, `FormatOptions`, `WavOptions` and `M4aOptions`.
+
+**Changes**
+
+* iOS and macOS encode M4A with AVAssetReader and AVAssetWriter instead of the AVAssetExportSession preset, so the sample rate, channel count and bit rate can be chosen. Without settings the output keeps the source's sample rate and channels, as before, up to 48 kHz and two channels.
+* Windows: `convertToM4a` goes through the same streaming encoder as `trimAudio` to M4A.
+* For platform implementations: `AudioDecoderPlatform` has `convertTo`, `convertToBytes`, `trim` and `trimBytes`. Their default implementations call the existing methods, so implementations written for 0.9.2 keep working, without progress and M4A settings.
+
+**Coming in 1.0.0**
+
+Nothing changes in this list since 0.9.2. 1.0.0 removes these deprecated names, and nothing else in the API breaks. `convertToWav`, `convertToM4a` and their bytes versions stay.
+
+| Deprecated in 0.9.2 | Use instead |
+|---|---|
+| `trimAudio(input, output, start, end)` | `trim(input, output, start: start, end: end)` |
+| `trimAudioBytes(..., outputFormat: 'm4a')` | `trimBytes(..., outputFormat: AudioFormat.m4a)` |
+| `AudioConversionException` | `AudioDecoderException` (the same class) |
+| `AudioDecoder()` | Nothing: call the static methods directly |
+
 ## 0.9.2
 
 Nothing breaks in this release. A few names are deprecated and will be removed in 1.0.0; see **Coming in 1.0.0** below.

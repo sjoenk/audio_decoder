@@ -55,7 +55,7 @@ Add `audio_decoder` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  audio_decoder: ^0.9.2
+  audio_decoder: ^0.9.3
 ```
 
 Or install via the command line:
@@ -104,6 +104,33 @@ if (AudioDecoder.needsConversion('song.mp3')) {
 }
 ```
 
+### Convert with format settings and progress
+
+`convertTo` and `convertToBytes` take the output format as an `AudioFormat`, with settings for that format in `WavOptions` or `M4aOptions`. M4A output can change the sample rate, channel count and bit rate too.
+
+```dart
+await AudioDecoder.convertTo(
+  '/path/to/song.mp3',
+  '/path/to/output.m4a',
+  format: AudioFormat.m4a,
+  sampleRate: 44100,                         // optional
+  channels: 1,                               // optional
+  options: const M4aOptions(bitRate: 96000), // optional, default 128 kbps
+  onProgress: (progress) => print('${(progress * 100).round()}%'),
+);
+
+final pcm = await AudioDecoder.convertToBytes(
+  mp3Bytes,
+  formatHint: 'mp3',
+  format: AudioFormat.wav,
+  options: const WavOptions(bitDepth: 24, includeHeader: false),
+);
+```
+
+`onProgress` receives values from 0.0 to 1.0, at most once per percent, and 1.0 when the call succeeds. `trim` and `trimBytes` take it too. On web, where the browser decodes in one step, it only reports 1.0.
+
+M4A output is AAC-LC: encoders accept the common sample rates from 8000 to 48000 Hz and one or two channels. The Windows encoder only accepts 44100 and 48000 Hz, and rounds the bit rate to 96, 128, 160 or 192 kbps.
+
 ### Get audio info
 
 ```dart
@@ -124,6 +151,7 @@ final trimmed = await AudioDecoder.trim(
   '/path/to/clip.wav',         // .wav or .m4a
   start: Duration(seconds: 10),
   end: Duration(seconds: 30),
+  onProgress: (progress) {},   // optional
 );
 ```
 
@@ -253,8 +281,8 @@ The native decoders may support additional formats. You can always call `convert
 - Standard 44-byte RIFF/WAVE header (can be omitted with `includeHeader: false` in `convertToWavBytes` for raw PCM output)
 
 ### M4A
-- AAC-LC encoding at 128 kbps
-- Original sample rate and channel count preserved
+- AAC-LC encoding at 128 kbps, configurable with `M4aOptions(bitRate: ...)` in `convertTo` / `convertToBytes`
+- Sample rate and channel count default to source values, optionally overridable with `convertTo` / `convertToBytes`
 - MPEG-4 container
 
 ## Platform requirements
