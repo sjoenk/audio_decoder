@@ -59,7 +59,7 @@ Add `audio_decoder` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  audio_decoder: ^0.9.3
+  audio_decoder: ^0.9.4
 ```
 
 Or install via the command line:
@@ -73,8 +73,10 @@ The plugin requires Flutter 3.44 or later (Dart 3.10). No additional setup is ne
 On **Linux**, GStreamer is required (pre-installed on most distributions). If needed:
 
 ```sh
-sudo apt install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+sudo apt install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
+
+M4A output needs a GStreamer AAC encoder. The plugin uses `avenc_aac` from gst-libav when it is installed, and otherwise `fdkaacenc` or `voaacenc` from gst-plugins-bad. Without any of them, M4A conversion fails with an error that says what to install.
 
 ## Usage
 
@@ -353,7 +355,7 @@ The exact list depends on the OS version and installed codecs. You can always ca
 | iOS | 13.0 |
 | macOS | 10.15 |
 | Android | API 24 |
-| Windows | 7+ |
+| Windows | 7+ (on "N" editions, with the Media Feature Pack installed) |
 | Linux | GStreamer 1.0+ with the plugins for your formats (e.g. `gstreamer1.0-plugins-good`, `-bad`, `-ugly`, `-libav`) |
 | Web | Modern browser with Web Audio API |
 

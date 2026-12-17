@@ -515,17 +515,58 @@ static std::string ConvertToWav(const std::string& inputPath,
 /// encoding of the intermediate WAV file takes the rest.
 static constexpr double kM4aDecodeShare = 0.9;
 
-/// Encodes the WAV file at wavPath to AAC-LC in an M4A file at outputPath,
-/// and removes wavPath. onProgress, when set, is called about every 100 ms
-/// with the share of decoding, so a cancel also stops the encoder.
+/// The AAC encoders tried for M4A output, in order of preference. avenc_aac
+/// (gst-libav) is the one the plugin always used; fdkaacenc and voaacenc
+/// (gst-plugins-bad) are the fallbacks for systems without gst-libav. All
+/// three take their bitrate in bits per second.
+/// Based on a fallback by Jinwoo Lee (potatosalad775).
+static const char* const kAacEncoders[] = {"avenc_aac", "fdkaacenc", "voaacenc"};
+
+/// Returns the name of the first AAC encoder in kAacEncoders that GStreamer
+/// can instantiate, so that a plugin that is in the registry but fails to load
+/// is skipped. Throws when none is available, before any decoding starts.
+static std::string RequireAacEncoder() {
+    for (const char* name : kAacEncoders) {
+        GstElement* element = gst_element_factory_make(name, nullptr);
+        if (element) {
+            gst_object_unref(element);
+            return name;
+        }
+    }
+    throw std::runtime_error(
+        "No GStreamer AAC encoder found for M4A output (tried avenc_aac, "
+        "fdkaacenc and voaacenc). Install gst-libav (gstreamer1.0-libav on "
+        "Debian/Ubuntu) or gst-plugins-bad (gstreamer1.0-plugins-bad).");
+}
+
+/// Sets the target bitrate of an AAC encoder in bits per second, clamped to
+/// the range the element accepts (voaacenc stops at 320 kbit/s). fdkaacenc
+/// 1.22 and later only honours it in constant bitrate mode.
+static void SetAacBitRate(GstElement* encoder, int bitRate) {
+    GObjectClass* klass = G_OBJECT_GET_CLASS(encoder);
+    if (g_object_class_find_property(klass, "rate-control")) {
+        gst_util_set_object_arg(G_OBJECT(encoder), "rate-control", "cbr");
+    }
+    GParamSpec* spec = g_object_class_find_property(klass, "bitrate");
+    if (!spec || !G_IS_PARAM_SPEC_INT(spec)) return;
+    GParamSpecInt* range = G_PARAM_SPEC_INT(spec);
+    g_object_set(encoder, "bitrate",
+                 std::clamp(bitRate, range->minimum, range->maximum), nullptr);
+}
+
+/// Encodes the WAV file at wavPath to AAC-LC in an M4A file at outputPath
+/// with the AAC encoder named encoderName (see RequireAacEncoder), and
+/// removes wavPath. onProgress, when set, is called about every 100 ms with
+/// the share of decoding, so a cancel also stops the encoder.
 static void EncodeWavToM4a(const std::string& wavPath,
-                           const std::string& outputPath, int bitRate,
+                           const std::string& outputPath,
+                           const std::string& encoderName, int bitRate,
                            const ProgressFn& onProgress = nullptr) {
     gchar* srcUri = g_filename_to_uri(wavPath.c_str(), nullptr, nullptr);
     std::string pipeDesc =
-        std::string("uridecodebin uri=\"") + srcUri + "\" ! audioconvert ! "
-        "avenc_aac bitrate=" + std::to_string(bitRate) +
-        " ! mp4mux ! filesink location=\"" + outputPath + "\"";
+        std::string("uridecodebin uri=\"") + srcUri + "\" ! audioconvert ! " +
+        encoderName + " name=enc ! mp4mux ! filesink location=\"" +
+        outputPath + "\"";
     g_free(srcUri);
 
     GError* error = nullptr;
@@ -536,6 +577,12 @@ static void EncodeWavToM4a(const std::string& wavPath,
         if (pipeline) gst_object_unref(pipeline);
         std::remove(wavPath.c_str());
         throw std::runtime_error("Failed to create M4A encoding pipeline: " + msg);
+    }
+
+    GstElement* encoder = gst_bin_get_by_name(GST_BIN(pipeline), "enc");
+    if (encoder) {
+        SetAacBitRate(encoder, bitRate);
+        gst_object_unref(encoder);
     }
 
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
@@ -598,6 +645,7 @@ static std::string ConvertToM4a(const std::string& inputPath,
                                 int bitRate = 128000,
                                 const ProgressFn& onProgress = nullptr) {
     // Stream PCM to temp WAV, then encode to M4A via GStreamer pipeline
+    const std::string encoder = RequireAacEncoder();
     std::string tempWav = WriteTempFile({}, "wav");
     try {
         StreamPcmToWav(inputPath, tempWav, -1, -1, targetSampleRate, targetChannels, 16,
@@ -606,7 +654,7 @@ static std::string ConvertToM4a(const std::string& inputPath,
         std::remove(tempWav.c_str());
         throw;
     }
-    EncodeWavToM4a(tempWav, outputPath, bitRate, onProgress);
+    EncodeWavToM4a(tempWav, outputPath, encoder, bitRate, onProgress);
     return outputPath;
 }
 
@@ -722,6 +770,7 @@ static std::string TrimAudio(const std::string& inputPath,
 
     if (ext == "m4a") {
         // Stream trimmed PCM to temp WAV, then encode to M4A
+        const std::string encoder = RequireAacEncoder();
         std::string tempWav = WriteTempFile({}, "wav");
         try {
             StreamPcmToWav(inputPath, tempWav, startMs, endMs, -1, -1, -1,
@@ -730,7 +779,7 @@ static std::string TrimAudio(const std::string& inputPath,
             std::remove(tempWav.c_str());
             throw;
         }
-        EncodeWavToM4a(tempWav, outputPath, 128000, onProgress);
+        EncodeWavToM4a(tempWav, outputPath, encoder, 128000, onProgress);
     } else {
         StreamPcmToWav(inputPath, outputPath, startMs, endMs, -1, -1, -1, onProgress);
     }
